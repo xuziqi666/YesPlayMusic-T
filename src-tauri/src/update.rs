@@ -7,8 +7,8 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tauri_plugin_opener::OpenerExt;
 
-const RELEASES_URL: &str = "https://github.com/Saki201/YesPlayMusic-T/releases";
-const LATEST_API: &str = "https://api.github.com/repos/Saki201/YesPlayMusic-T/releases/latest";
+const RELEASES_URL: &str = "https://github.com/xuziqi666/YesPlayMusic-T/releases";
+const LATEST_API: &str = "https://api.github.com/repos/xuziqi666/YesPlayMusic-T/releases/latest";
 
 pub fn check(app: &AppHandle) {
     // 开发模式跳过（对照 isDevelopment return）

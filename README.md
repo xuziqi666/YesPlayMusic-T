@@ -8,7 +8,7 @@ Cirrus 是面向 Windows 10/11 的音乐播放器，基于 YesPlayMusic 重构�
 
 ## 项目状态
 
-- **当前版本**：v1.4.8
+- **当前版本**：v1.4.9
 - **桌面端主线**：Tauri 2 + Rust（axum + `ncm-api-rs`）+ WebView2
 - **前端主线**：Vue 3.5 + Vite 6 + Vuex 4 + Vue Router 4 + Vue I18n 9
 - **包管理器**：pnpm（Node.js >= 18）
