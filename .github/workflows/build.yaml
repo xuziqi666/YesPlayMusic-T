@@ -146,3 +146,4 @@ jobs:
           else
             gh release create "$RELEASE_TAG" "${files[@]}" --verify-tag --draft --generate-notes
           fi
+          gh release edit "$RELEASE_TAG" --draft=false
