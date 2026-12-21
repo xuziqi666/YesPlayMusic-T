@@ -77,15 +77,6 @@ jobs:
           workspaces: src-tauri
           key: windows-${{ matrix.arch }}
 
-      - name: 暴露 x64 原生音频 DLL
-        if: matrix.arch == 'x64'
-        shell: pwsh
-        run: |
-          $nativeDir = (Resolve-Path 'src-tauri/native/x64').Path
-          Add-Content -Path $env:GITHUB_PATH -Value $nativeDir
-          $env:PATH = "$nativeDir;$env:PATH"
-          Get-ChildItem $nativeDir -File | Select-Object Name, Length
-
       - name: 前端代码规范检查
         if: matrix.arch == 'x64'
         run: pnpm lint

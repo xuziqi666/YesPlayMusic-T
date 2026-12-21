@@ -1,4 +1,7 @@
 use super::eq::Equalizer;
+use libloading::os::windows::{
+    Library as WindowsLibrary, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+};
 use libloading::Library;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -52,15 +55,21 @@ macro_rules! api {
         }
 
         impl Api {
-            unsafe fn load(dir: &Path) -> Result<Self, libloading::Error> {
-                let $bass = Library::new(dir.join("bass.dll"))?;
-                let $mix = Library::new(dir.join("bassmix.dll"))?;
-                let $wasapi = Library::new(dir.join("basswasapi.dll"))?;
+            unsafe fn load(dir: &Path) -> Result<Self, String> {
+                let flags = LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR;
+                let $bass = WindowsLibrary::load_with_flags(dir.join("bass.dll"), flags)
+                    .map_err(|error| format!("bass.dll: {error}"))?;
+                let $mix = WindowsLibrary::load_with_flags(dir.join("bassmix.dll"), flags)
+                    .map_err(|error| format!("bassmix.dll: {error}"))?;
+                let $wasapi = WindowsLibrary::load_with_flags(dir.join("basswasapi.dll"), flags)
+                    .map_err(|error| format!("basswasapi.dll: {error}"))?;
                 Ok(Self {
-                    $($field: *$lib.get(stringify!($name).as_bytes())?,)+
-                    _wasapi: $wasapi,
-                    _mix: $mix,
-                    _bass: $bass,
+                    $($field: *$lib
+                        .get(stringify!($name).as_bytes())
+                        .map_err(|error| error.to_string())?,)+
+                    _wasapi: $wasapi.into(),
+                    _mix: $mix.into(),
+                    _bass: $bass.into(),
                 })
             }
         }
