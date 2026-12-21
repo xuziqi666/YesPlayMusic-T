@@ -1,6 +1,7 @@
 <template>
   <div
     class="track"
+    :data-track-no="trackNo"
     :class="trackClass"
     :style="trackStyle"
     :title="showUnavailableSongInGreyStyle ? track.reason : ''"
@@ -9,7 +10,7 @@
       <span
         class="select-box"
         :class="{ checked: selected, disabled: !selectable }"
-        :title="selectable ? '' : '本地曲目无需下载'"
+        :title="selectable ? '' : '此曲目不支持下载'"
       >
         <svg
           v-if="selected"
@@ -25,7 +26,14 @@
       </span>
     </div>
     <div v-if="!isAlbum" class="cover-box" @click="goToAlbum($event)">
-      <img :src="imgUrl" loading="lazy" decoding="async" />
+      <img
+        v-if="imgUrl"
+        v-cached-image:small="imgUrl"
+        loading="lazy"
+        decoding="async"
+        alt=""
+      />
+      <span v-else class="empty-cover" aria-hidden="true">♪</span>
       <div v-if="isLoading" class="row-loading-overlay" title="正在加载音源…">
         <span class="row-spinner"></span>
       </div>
@@ -67,7 +75,7 @@
           </span>
           <span v-if="isAlbum" class="featured">
             <ArtistsInLine
-              :artists="track.ar"
+              :artists="artists"
               :exclude="$parent.albumObject.artist.name"
               prefix="-"
           /></span>
@@ -90,9 +98,10 @@
     </div>
 
     <div v-if="showAlbumName" class="album">
-      <router-link v-if="album && album.id" :to="`/album/${album.id}`">{{
+      <router-link v-if="hasAlbumLink" :to="`/album/${album.id}`">{{
         album.name
       }}</router-link>
+      <span v-else>{{ album?.name }}</span>
       <div></div>
     </div>
 
@@ -128,9 +137,12 @@ import ArtistsInLine from '@/components/ArtistsInLine.vue';
 import ExplicitSymbol from '@/components/ExplicitSymbol.vue';
 import { mapState } from 'vuex';
 import { mobileState } from '@/utils/mobile';
+import { vCachedImage } from '@/utils/imageCache';
+import { getTrackCover, isNeteaseTrack } from '@/utils/trackSource';
 
 export default {
   name: 'TrackListItem',
+  directives: { cachedImage: vCachedImage },
   components: { ArtistsInLine, ExplicitSymbol },
 
   props: {
@@ -173,23 +185,29 @@ export default {
     playable() {
       return this.track?.privilege?.pl > 0 || this.track?.playable;
     },
+    isNetease() {
+      return isNeteaseTrack(this.track);
+    },
     imgUrl() {
-      let image =
-        this.track?.al?.picUrl ||
-        this.track?.album?.picUrl ||
-        'https://p2.music.126.net/UeTuwE7pvjBpypWLudqukA==/3132508627578625.jpg';
-      if (image.startsWith('/')) return image;
-      return image + '?param=112y112';
+      const image = getTrackCover(this.track, 112);
+      if (image || !this.isNetease) return image;
+      return 'https://p2.music.126.net/UeTuwE7pvjBpypWLudqukA==/3132508627578625.jpg?param=112y112';
     },
     artists() {
-      const ar = this.track?.ar;
-      const artists = this.track?.artists;
-      if (ar != null) return ar;
-      if (artists != null) return artists;
-      return [];
+      const artists = this.track.ar || this.track.artists || [];
+      const entries = Array.isArray(artists) ? artists : [artists];
+      return entries
+        .filter(artist => artist?.name)
+        .map(artist => {
+          if (this.isNetease && Number(artist.id) > 0) return artist;
+          return { id: 0, name: artist.name };
+        });
     },
     album() {
       return this.track?.album || this.track?.al || this.track?.simpleSong?.al;
+    },
+    hasAlbumLink() {
+      return this.isNetease && Number(this.album?.id) > 0;
     },
     subTitle() {
       let tn = undefined;
@@ -269,7 +287,9 @@ export default {
         : true;
     },
     showLikeButton() {
-      return this.type !== 'tracklist' && this.type !== 'cloudDisk';
+      return (
+        this.isNetease && this.type !== 'tracklist' && this.type !== 'cloudDisk'
+      );
     },
     showOrderNumber() {
       return this.type === 'album';
@@ -300,9 +320,9 @@ export default {
     },
     goToAlbum(e) {
       if (this.selectionMode || e?.ctrlKey || e?.metaKey) return;
-      if (!this.track?.al?.id) return;
+      if (!this.hasAlbumLink) return;
       e?.stopPropagation?.();
-      this.$router.push({ path: '/album/' + this.track.al.id });
+      this.$router.push({ path: '/album/' + this.album.id });
     },
     playTrack() {
       if (this.selectionMode) return;
@@ -416,6 +436,14 @@ button {
       border: none;
       object-fit: cover;
       display: block;
+    }
+
+    .empty-cover {
+      display: grid;
+      place-items: center;
+      height: 100%;
+      color: var(--color-secondary);
+      background: var(--color-secondary-bg);
     }
 
     .row-loading-overlay {

@@ -4,6 +4,7 @@
 import store from '@/store';
 import { getCookie } from '@/utils/auth';
 import { isAndroidEnv } from '@/utils/mobile';
+import { isNeteaseTrack, isNeteaseTrackId } from '@/utils/trackSource';
 
 const isTauri = () =>
   process.env.IS_TAURI === true &&
@@ -18,7 +19,7 @@ function invokeCmd(cmd, payload = {}) {
 }
 
 /** 构造当前有效网易云登录 Cookie（仅内存透传给 Rust 官方下载解析，不落盘） */
-export function buildSessionCookie() {
+function buildSessionCookie() {
   const pairs = [];
   for (const key of ['MUSIC_U', '__csrf', 'NMTID', 'JSESSIONID-WYYY']) {
     const val = getCookie(key);
@@ -28,7 +29,7 @@ export function buildSessionCookie() {
 }
 
 /** 标准化任意歌单/专辑/推荐曲目对象为 Rust 批量下载入参 */
-export function normalizeTrackForDownload(track, index = null) {
+function normalizeTrackForDownload(track, index = null) {
   if (!track || !track.id) return null;
   const artists = track.ar || track.artists || [];
   const artistName = artists
@@ -67,7 +68,7 @@ export function normalizeTrackForDownload(track, index = null) {
 }
 
 /** 将当前会话 Cookie 同步到 Rust 下载引擎（登出时传入空串立即清除内存残留凭据） */
-export async function syncDownloadSessionCookie(cookie = null) {
+async function syncDownloadSessionCookie(cookie = null) {
   const val = cookie === null ? buildSessionCookie() : String(cookie || '');
   return invokeCmd('download_set_session_cookie', { cookie: val }).catch(
     () => null
@@ -408,12 +409,6 @@ export async function lxImportUrl(url) {
   return res;
 }
 
-export async function lxImportText(content, fileName = null) {
-  const res = await invokeCmd('lx_import_text', { content, fileName });
-  if (res?.state) store.commit('updateLxSourceState', res.state);
-  return res;
-}
-
 export async function lxSelectScript(scriptId) {
   const res = await invokeCmd('lx_select_script', { scriptId });
   if (res) store.commit('updateLxSourceState', res);
@@ -511,9 +506,7 @@ let batchModalSuccessCb = null;
 let addToPlaylistSuccessCb = null;
 
 export function isDownloadableTrack(track) {
-  return Boolean(
-    track && track.id && !track._local && !String(track.id).startsWith('local:')
-  );
+  return isNeteaseTrack(track);
 }
 
 export function notifyBatchDownloadSubmitted() {
@@ -537,7 +530,7 @@ export function openAddTracksToPlaylistModal(trackIds = [], options = {}) {
     new Set(
       (trackIds || [])
         .map(id => String(id ?? '').trim())
-        .filter(id => id && !id.startsWith('local:'))
+        .filter(isNeteaseTrackId)
     )
   );
   if (!cleanIds.length) {
@@ -612,12 +605,6 @@ export async function downloadResumeTask(taskId) {
   const res = await invokeCmd('download_resume_task', {
     taskId,
   });
-  if (res) applyDownloadSnapshot(res);
-  return res;
-}
-
-export async function downloadCancelTask(taskId) {
-  const res = await invokeCmd('download_cancel_task', { taskId });
   if (res) applyDownloadSnapshot(res);
   return res;
 }

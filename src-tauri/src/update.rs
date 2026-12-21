@@ -36,7 +36,7 @@ pub fn check(app: &AppHandle) {
         let Ok(resp) = client
             .get(LATEST_API)
             .timeout(std::time::Duration::from_secs(15))
-            .header("User-Agent", "YesPlayMusic-T")
+            .header("User-Agent", crate::APP_NAME)
             .send()
             .await
         else {

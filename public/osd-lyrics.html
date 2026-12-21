@@ -387,7 +387,7 @@
         var elBtnMode = document.getElementById('btn-mode');
 
         if (!window.__TAURI__) {
-          elLineTrack.textContent = '请通过 YesPlayMusic-T 托盘菜单打开桌面歌词';
+          elLineTrack.textContent = '请通过 Cirrus 托盘菜单打开桌面歌词';
           return;
         }
         var T = window.__TAURI__;
@@ -399,10 +399,13 @@
         var base = 0;
         var baseAt = performance.now();
         var playing = false;
+        var animationFps = null;
+        var nextPaintAt = 0;
         var trackTitle = '等待播放…';
         var fontSize = 30;
         var loadSeq = 0;
-        var coverSeq = 0;
+        var lyricRequest = null;
+        var coverImage = null;
         var coverUrl = '';
         var coverColors = null;
         var colorMode = 'custom';
@@ -422,6 +425,8 @@
         var marquee = makeMarquee();
         var tMarquee = makeMarquee();
         var rafId = 0;
+        var layoutId = 0;
+        var wakeTimer = 0;
 
         function makeMarquee() {
           return {
@@ -803,18 +808,27 @@
           return src;
         }
 
+        function cancelCover() {
+          if (!coverImage) return;
+          coverImage.onload = coverImage.onerror = null;
+          coverImage.removeAttribute('src');
+          coverImage = null;
+        }
         function extractCoverColors(url) {
-          var seq = ++coverSeq;
+          cancelCover();
+          if (document.hidden || colorMode !== 'cover') return;
           if (!url) {
             coverColors = null;
             applyColors();
             return;
           }
           var img = new Image();
+          coverImage = img;
           img.crossOrigin = 'anonymous';
           var src = normalizeCoverSrc(url);
           img.onload = function () {
-            if (seq !== coverSeq) return;
+            if (coverImage !== img) return;
+            coverImage = null;
             try {
               var w = img.naturalWidth || img.width;
               var h = img.naturalHeight || img.height;
@@ -827,8 +841,9 @@
               canvas.height = sh;
               var ctx = canvas.getContext('2d', { willReadFrequently: true });
               ctx.drawImage(img, 0, 0, sw, sh);
-              var palette = extractThemePalette(ctx.getImageData(0, 0, sw, sh), 4);
-              if (seq !== coverSeq) return;
+              var pixels = ctx.getImageData(0, 0, sw, sh);
+              canvas.width = canvas.height = 0;
+              var palette = extractThemePalette(pixels, 4);
               if (!palette.length) coverColors = null;
               else {
                 if (palette.length === 1) {
@@ -838,13 +853,13 @@
               }
               applyColors();
             } catch (e) {
-              if (seq !== coverSeq) return;
               coverColors = null;
               applyColors();
             }
           };
           img.onerror = function () {
-            if (seq !== coverSeq) return;
+            if (coverImage !== img) return;
+            coverImage = null;
             coverColors = null;
             applyColors();
           };
@@ -1038,13 +1053,18 @@
         }
 
         function loadLyric(id) {
+          var seq = ++loadSeq;
+          if (lyricRequest) lyricRequest.abort();
+          lyricRequest = null;
           lines = [];
+          wordLayout.starts = [];
+          wordLayout.ends = [];
           curIdx = -2;
           lastWordKey = '';
           renderMode = '';
-          setPlainLine(trackTitle, '', 'title');
           if (!id) return;
-          var seq = ++loadSeq;
+          lyricRequest = new AbortController();
+          var options = { signal: lyricRequest.signal };
           function applyData(data) {
             if (seq !== loadSeq) return;
             var yrc =
@@ -1062,7 +1082,7 @@
             renderOnce();
           }
           if (String(id || '').indexOf('local:') === 0) {
-            fetch('/local/lyric?id=' + encodeURIComponent(id))
+            fetch('/local/lyric?id=' + encodeURIComponent(id), options)
               .then(function (r) {
                 return r.json();
               })
@@ -1070,7 +1090,14 @@
               .catch(function () {});
             return;
           }
-          fetch('/api/lyric/new?id=' + id)
+          if (/^qq:[A-Za-z0-9]{1,64}$/.test(id)) {
+            T.core.invoke('qq_lyrics', { mid: id.slice(3) })
+              .then(applyData)
+              .catch(function () {});
+            return;
+          }
+          if (!/^[1-9]\d*$/.test(id)) return;
+          fetch('/api/lyric/new?id=' + id, options)
             .then(function (r) {
               return r.json();
             })
@@ -1080,7 +1107,7 @@
                 (data && data.yrc && data.yrc.lyric) ||
                 (data && data.lrc && data.lrc.lyric);
               if (!has) {
-                return fetch('/api/lyric?id=' + id)
+                return fetch('/api/lyric?id=' + id, options)
                   .then(function (r2) {
                     return r2.json();
                   })
@@ -1090,7 +1117,7 @@
             })
             .catch(function () {
               if (seq !== loadSeq) return;
-              fetch('/api/lyric?id=' + id)
+              fetch('/api/lyric?id=' + id, options)
                 .then(function (r) {
                   return r.json();
                 })
@@ -1157,7 +1184,6 @@
           state.dir = -1;
           state.holdUntil = 0;
           viewport.classList.add('marquee');
-          startLoop();
         }
         function setSpotlightTarget(state, track, highlightPx, immediate) {
           if (!state.active || state.maxShift <= 0) return;
@@ -1251,27 +1277,10 @@
           ends: [],
           tLineW: 0,
         };
-        var progressAnim = {
-          current: 0, // 原文高亮像素宽
-          target: 0,
-          start: 0,
-          startTs: 0,
-          durationMs: 0,
-          active: false,
-        };
         var elWordsHl = null;
         var elTWordsHl = null;
         var elMaskFill = null;
         var elTMaskFill = null;
-
-        function resetProgressAnim() {
-          progressAnim.current = 0;
-          progressAnim.target = 0;
-          progressAnim.start = 0;
-          progressAnim.startTs = 0;
-          progressAnim.durationMs = 0;
-          progressAnim.active = false;
-        }
 
         function makeWordsMode(fullText, isTlyric) {
           var wrap = document.createElement('div');
@@ -1345,9 +1354,6 @@
             : 'lyric-text tlyric';
           span.textContent = text;
           elTlineTrack.appendChild(span);
-          requestAnimationFrame(function () {
-            updateMarquee(elTline, elTlineTrack, tMarquee);
-          });
         }
 
         function setTlineWords(tr) {
@@ -1365,23 +1371,6 @@
           var built = makeWordsMode(tr, true);
           elTlineTrack.appendChild(built.wrap);
           elTWordsHl = built.hl;
-          requestAnimationFrame(function () {
-            wordLayout.tLineW =
-              built.base.offsetWidth || built.wrap.offsetWidth || 0;
-            if (wordLayout.tLineW > 0) {
-              elTline.style.setProperty('--line-w', wordLayout.tLineW + 'px');
-              var tInner = built.wrap.querySelector('.hl-inner');
-              if (tInner) {
-                tInner.style.backgroundSize = wordLayout.tLineW + 'px 100%';
-              }
-            }
-            applyHighlightRatio(
-              wordLayout.lineW > 0
-                ? progressAnim.current / wordLayout.lineW
-                : 0
-            );
-            updateMarquee(elTline, elTlineTrack, tMarquee);
-          });
         }
 
         function setTlineMask(tr) {
@@ -1399,23 +1388,6 @@
           var built = makeMaskMode(tr);
           elTlineTrack.appendChild(built.wrap);
           elTMaskFill = built.fill;
-          requestAnimationFrame(function () {
-            wordLayout.tLineW =
-              built.wrap.offsetWidth || 0;
-            if (wordLayout.tLineW > 0) {
-              elTline.style.setProperty('--line-w', wordLayout.tLineW + 'px');
-              var tInner = built.wrap.querySelector('.hl-inner');
-              if (tInner) {
-                tInner.style.backgroundSize = wordLayout.tLineW + 'px 100%';
-              }
-            }
-            applyHighlightRatio(
-              wordLayout.lineW > 0
-                ? progressAnim.current / wordLayout.lineW
-                : 0
-            );
-            updateMarquee(elTline, elTlineTrack, tMarquee);
-          });
         }
 
         function setPlainLine(text, tr, mode) {
@@ -1431,9 +1403,7 @@
           var m = mode || 'plain';
           renderMode = m;
           lastWordKey = m + ':' + text;
-          requestAnimationFrame(function () {
-            updateMarquee(elLine, elLineTrack, marquee, m);
-          });
+          scheduleLayout();
         }
 
         function layoutWords() {
@@ -1444,7 +1414,9 @@
           elWordsHl = wrap.querySelector('.hl-clip');
           if (!base) return;
 
-          var words = (window.__osdCurrentWords || []).slice();
+          var curLine = lines[curIdx];
+          if (!curLine || !curLine.words) return;
+          var words = curLine.words;
           var measurer = document.createElement('span');
           measurer.style.cssText =
             'position:absolute;visibility:hidden;white-space:pre;font:inherit;';
@@ -1513,16 +1485,13 @@
 
           updateMarquee(elLine, elLineTrack, marquee);
           updateMarquee(elTline, elTlineTrack, tMarquee);
-          var curLine = curIdx >= 0 && curIdx < lines.length ? lines[curIdx] : null;
-          var snapW = curLine ? exactHighlightWidth(curLine, now()) : progressAnim.current;
-          applyHighlightWidth(snapW, true);
+          applyHighlightWidth(exactHighlightWidth(curLine, now()), true);
         }
 
         function buildWordDom(line, idx) {
           ensureTracks();
           clearTrack(elLineTrack);
           var words = line.words || [];
-          window.__osdCurrentWords = words;
 
           var full = words
             .map(function (w) {
@@ -1539,112 +1508,31 @@
           else setTlineWords(sub.text);
           renderMode = 'words';
           lastWordKey = 'words:' + line.t + ':' + line.txt + ':' + sub.text;
-          resetProgressAnim();
-          requestAnimationFrame(layoutWords);
+          scheduleLayout();
         }
 
         // 精确：当前时间对应的高亮宽度（字内线性插值）
-        function exactHighlightWidth(line, t) {
-          var words = line.words || [];
-          if (!words.length || !wordLayout.ends.length) return 0;
-          var lineW = wordLayout.lineW || 0;
-          if (t < words[0].t) return 0;
-          var last = words[words.length - 1];
-          if (t >= last.end) return lineW;
-          for (var i = 0; i < words.length; i++) {
-            var w = words[i];
-            var x0 = wordLayout.starts[i] || 0;
-            var x1 = wordLayout.ends[i] || x0;
-            if (t < w.t) {
-              return i > 0 ? wordLayout.ends[i - 1] : 0;
-            }
-            if (t < w.end) {
-              var dur = w.end > w.t ? w.end - w.t : 0.001;
-              var p = Math.max(0, Math.min(1, (t - w.t) / dur));
-              return x0 + (x1 - x0) * p;
-            }
-          }
-          return lineW;
+        function currentWordIndex(line, t) {
+          return line.words.findIndex(function (word) { return t < word.end; });
+        }
+        function exactHighlightWidth(line, t, index = currentWordIndex(line, t)) {
+          if (index < 0) return wordLayout.lineW;
+          var word = line.words[index];
+          var start = wordLayout.starts[index] || 0;
+          if (t <= word.t) return start;
+          var end = wordLayout.ends[index] || start;
+          return start + (end - start) * (t - word.t) / (word.end - word.t);
         }
 
-        function animationTargetWidth(line, t) {
-          var words = line.words || [];
-          if (!words.length || !wordLayout.ends.length) return 0;
-          var lineW = wordLayout.lineW || 0;
-          if (t < words[0].t) return 0;
-          var last = words[words.length - 1];
-          if (t >= last.end) return lineW;
-          for (var i = 0; i < words.length; i++) {
-            var w = words[i];
-            if (t < w.end) {
-              if (t < w.t && i > 0) return wordLayout.ends[i - 1];
-              return wordLayout.ends[i] || lineW;
-            }
-          }
-          return lineW;
-        }
-
-        function remainingDurationMs(line, t) {
-          var words = line.words || [];
-          for (var i = 0; i < words.length; i++) {
-            var w = words[i];
-            if (t < w.end) {
-              return Math.max(16, (w.end - t) * 1000);
-            }
-          }
-          return 16;
-        }
-
-        function animateProgressTo(target, durationMs, nowTs) {
-          if (
-            progressAnim.active &&
-            Math.abs(progressAnim.target - target) < 0.5
-          ) {
-            return;
-          }
-          if (target + 0.5 < progressAnim.current) {
-            progressAnim.current = target;
-            progressAnim.target = target;
-            progressAnim.active = false;
-            return;
-          }
-          progressAnim.start = progressAnim.current;
-          progressAnim.target = target;
-          progressAnim.startTs = nowTs;
-          progressAnim.durationMs = Math.max(16, durationMs || 16);
-          progressAnim.active = true;
-        }
-
-        function stepProgressAnim(nowTs) {
-          if (!progressAnim.active) return progressAnim.current;
-          var elapsed = nowTs - progressAnim.startTs;
-          if (elapsed >= progressAnim.durationMs) {
-            progressAnim.current = progressAnim.target;
-            progressAnim.active = false;
-            return progressAnim.current;
-          }
-          var p = elapsed / progressAnim.durationMs;
-          p = 1 - (1 - p) * (1 - p);
-          progressAnim.current =
-            progressAnim.start +
-            (progressAnim.target - progressAnim.start) * p;
-          return progressAnim.current;
-        }
-
-        // 节流 DOM 写入：叠主窗口时每帧改 style 会闪，约 30fps 足够平滑
+        // 原文与翻译只在像素宽度变化时写入，窗口刷新率由单一帧循环控制。
         var lastAppliedMainW = -1;
         var lastAppliedTW = -1;
-        var lastApplyTs = 0;
 
         // ratio 0~1：原文与翻译同步扫光（只改 width，不用 CSS 变量/clip-path）
         function applyHighlightRatio(ratio, force) {
           ratio = Math.max(0, Math.min(1, ratio || 0));
           var mainW = Math.round((wordLayout.lineW || 0) * ratio);
           var tW = Math.round((wordLayout.tLineW || 0) * ratio);
-          var nowTs = performance.now();
-          if (!force && nowTs - lastApplyTs < 32) {
-            return;
-          }
           // 像素变化不足 1px 跳过
           if (
             !force &&
@@ -1653,7 +1541,6 @@
           ) {
             return;
           }
-          lastApplyTs = nowTs;
           lastAppliedMainW = mainW;
           lastAppliedTW = tW;
           if (elWordsHl) elWordsHl.style.width = Math.max(0, mainW) + 'px';
@@ -1665,40 +1552,11 @@
         }
 
         function applyHighlightWidth(w, force) {
-          progressAnim.current = w;
           var ratio = wordLayout.lineW > 0 ? w / wordLayout.lineW : 0;
           applyHighlightRatio(ratio, force);
         }
 
-        function updateWordProgress(line, t) {
-          if (!wordLayout.ends.length) return;
-          var nowTs = performance.now();
-          var exact = exactHighlightWidth(line, t);
-          if (!playing) {
-            progressAnim.active = false;
-            progressAnim.target = exact;
-            applyHighlightWidth(exact, true);
-            return;
-          }
-          if (
-            !progressAnim.active &&
-            Math.abs(exact - progressAnim.current) > 4
-          ) {
-            progressAnim.current = exact;
-            progressAnim.target = exact;
-            applyHighlightWidth(exact, true);
-          }
-          var target = animationTargetWidth(line, t);
-          var dur = remainingDurationMs(line, t);
-          animateProgressTo(target, dur, nowTs);
-          var cur = stepProgressAnim(nowTs);
-          var slack = 24;
-          if (cur > exact + slack) cur = exact + slack;
-          if (cur < exact - slack) cur = exact - slack;
-          applyHighlightWidth(cur, false);
-        }
-
-        function setMaskLine(line, t, idx) {
+        function setMaskLine(line, t, idx, force) {
           var sub = resolveSubLine(line, idx);
           var key = 'mask:' + line.t + ':' + line.txt + ':' + sub.text;
           if (lastWordKey !== key) {
@@ -1713,51 +1571,16 @@
             else setTlineMask(sub.text);
             renderMode = 'mask';
             lastWordKey = key;
-            requestAnimationFrame(function () {
-              wordLayout.lineW =
-                (built.wrap.getBoundingClientRect
-                  ? built.wrap.getBoundingClientRect().width
-                  : built.wrap.offsetWidth) || 0;
-              if (wordLayout.lineW > 0) {
-                elLine.style.setProperty('--line-w', wordLayout.lineW + 'px');
-                var mainInner = built.wrap.querySelector('.hl-inner');
-                if (mainInner) {
-                  mainInner.style.backgroundSize = wordLayout.lineW + 'px 100%';
-                }
-              }
-              var tWrap = elTlineTrack.querySelector('.mask-wrap');
-              if (tWrap) {
-                elTMaskFill = tWrap.querySelector('.hl-clip');
-                wordLayout.tLineW =
-                  (tWrap.getBoundingClientRect
-                    ? tWrap.getBoundingClientRect().width
-                    : tWrap.offsetWidth) || 0;
-                if (wordLayout.tLineW > 0) {
-                  elTline.style.setProperty('--line-w', wordLayout.tLineW + 'px');
-                  var tInner = tWrap.querySelector('.hl-inner');
-                  if (tInner) {
-                    tInner.style.backgroundSize = wordLayout.tLineW + 'px 100%';
-                  }
-                }
-              }
-              updateMarquee(elLine, elLineTrack, marquee);
-              updateMarquee(elTline, elTlineTrack, tMarquee);
-              var curDur = Math.max(0.05, (line.end || line.t + 3) - line.t);
-              var curRatio = Math.max(0, Math.min(1, (now() - line.t) / curDur));
-              applyHighlightRatio(curRatio, true);
-            });
+            scheduleLayout();
+            return;
           }
           var dur = Math.max(0.05, (line.end || line.t + 3) - line.t);
           var p = Math.max(0, Math.min(1, (t - line.t) / dur));
           // 用行宽像素驱动，与逐字模式一致
-          if (wordLayout.lineW > 0) {
-            applyHighlightWidth(wordLayout.lineW * p, !playing);
-          } else {
-            applyHighlightRatio(p, !playing);
-          }
+          applyHighlightWidth(wordLayout.lineW * p, force || !playing || p >= 1);
         }
 
-        function render() {
+        function render(force) {
           var t = now();
           var idx = lines.length ? currentIndex(t) : -1;
 
@@ -1777,13 +1600,12 @@
             if (curIdx !== idx || renderMode !== 'words') {
               buildWordDom(line, idx);
               curIdx = idx;
-              // 切句时进度归零，避免上一句宽度残留造成闪跳
-              resetProgressAnim();
-              applyHighlightWidth(0);
+              return;
             }
-            updateWordProgress(line, t);
+            // 用音频时间直接插值，逐字进度在降帧、拖动或重新校时后也能立即对齐。
+            applyHighlightWidth(exactHighlightWidth(line, t), force || !playing);
           } else if (showWordProgress) {
-            setMaskLine(line, t, idx);
+            setMaskLine(line, t, idx, force);
             curIdx = idx;
           } else {
             var sub = resolveSubLine(line, idx);
@@ -1800,48 +1622,127 @@
               setTlinePlain(sub.text, sub.isNextPreview);
               renderMode = 'plain';
               lastWordKey = plainKey;
-              requestAnimationFrame(function () {
-                updateMarquee(elLine, elLineTrack, marquee);
-              });
+              scheduleLayout();
               curIdx = idx;
+              return;
             }
             var plainDur = Math.max(0.05, (line.end || line.t + 3) - line.t);
             var plainRatio = Math.max(0, Math.min(1, (t - line.t) / plainDur));
-            setPlainMarqueeProgress(marquee, elLineTrack, plainRatio, !playing);
-            setPlainMarqueeProgress(tMarquee, elTlineTrack, plainRatio, !playing);
+            setPlainMarqueeProgress(marquee, elLineTrack, plainRatio, force || !playing);
+            setPlainMarqueeProgress(tMarquee, elTlineTrack, plainRatio, force || !playing);
           }
         }
 
         function stopLoop() {
+          nextPaintAt = 0;
           if (rafId) {
             cancelAnimationFrame(rafId);
             rafId = 0;
           }
+          if (wakeTimer) {
+            clearTimeout(wakeTimer);
+            wakeTimer = 0;
+          }
+        }
+
+        // 短句、前奏和尾奏只在下个时间点唤醒。长标题停在两端时也可以休眠。
+        function nextFrameDelay() {
+          var t = now();
+          var line = lines[curIdx];
+          var next = lines[curIdx + 1];
+          var delay = next ? (next.t - t) * 1000 : Infinity;
+          if (!line) {
+            return marquee.active
+              ? Math.min(delay, marquee.holdUntil - performance.now())
+              : delay;
+          }
+          if (renderMode === 'words') {
+            var word = line.words[currentWordIndex(line, t)];
+            if (word) delay = Math.min(delay, (word.t - t) * 1000);
+          }
+          if (renderMode === 'mask' && t < line.end) return 0;
+          if (marquee.active || tMarquee.active) {
+            if (Math.abs(marquee.pos - marquee.target) > 0.5 ||
+                Math.abs(tMarquee.pos - tMarquee.target) > 0.5) return 0;
+            if (renderMode === 'plain') {
+              var dur = Math.max(0.05, line.end - line.t);
+              if (t < line.t + dur * 0.85) {
+                return Math.min(delay, (line.t + dur * 0.15 - t) * 1000);
+              }
+            }
+          }
+          return delay;
+        }
+        function frameInterval() {
+          if (renderMode === 'title') return 1000 / 30;
+          var interval = animationFps ? 1000 / animationFps : 0;
+          // 普通 LRC 没有逐字时间戳。按实际行宽安排匀速扫光，避免在高刷屏上反复绘制同一像素。
+          if (renderMode === 'mask' && !marquee.active && !tMarquee.active) {
+            var line = lines[curIdx];
+            var width = Math.max(wordLayout.lineW, wordLayout.tLineW);
+            if (line && width > 0) {
+              var pixelTime = 1000 * (line.end - line.t) / width;
+              interval = Math.max(interval, Math.min(1000 / 30, pixelTime * 2));
+            }
+          }
+          return interval;
         }
         function startLoop() {
-          if (rafId || !playing || !(lines.length || marquee.active || tMarquee.active)) return;
-          rafId = requestAnimationFrame(loop);
+          if (rafId || layoutId || wakeTimer || !playing || document.hidden) return;
+          var delay = nextFrameDelay();
+          if (delay <= 0) {
+            // 帧率上限只约束动画。长标题在无歌词期间以 30 FPS 滚动。
+            var wait = nextPaintAt - performance.now();
+            if (wait > 6) wakeTimer = setTimeout(requestPaint, wait - 2);
+            else requestPaint();
+          } else if (Number.isFinite(delay)) {
+            nextPaintAt = 0;
+            wakeTimer = setTimeout(loop, Math.min(2147483647, Math.ceil(delay)));
+          }
         }
-        function renderOnce() {
+        function requestPaint() {
+          wakeTimer = 0;
+          if (playing && !document.hidden) rafId = requestAnimationFrame(loop);
+        }
+        function renderOnce(force) {
+          stopLoop();
+          if (document.hidden) return;
           var icon = playing ? PAUSE_D : PLAY_D;
           if (elPlayPath.getAttribute('d') !== icon) elPlayPath.setAttribute('d', icon);
-          render();
-          if (playing) {
-            startLoop();
-          } else {
-            stopLoop();
-          }
+          render(force);
+          startLoop();
         }
         function loop(ts) {
           rafId = 0;
-          render();
+          wakeTimer = 0;
+          if (!playing || document.hidden) return;
           var nowTs = typeof ts === 'number' ? ts : performance.now();
+          if (nowTs + 0.5 < nextPaintAt) {
+            requestPaint();
+            return;
+          }
+          var interval = frameInterval();
+          // 从上次计划的帧时间递进，避免 60 Hz 屏幕上因舍入误差每隔一帧才更新。
+          nextPaintAt = (nowTs - nextPaintAt >= interval ? nowTs : nextPaintAt) + interval;
+          render();
+          if (layoutId) return;
           tickMarquee(marquee, elLineTrack, nowTs);
           tickMarquee(tMarquee, elTlineTrack, nowTs);
-          // 静止歌名不需要逐帧刷新，歌词加载或测出文字溢出后再继续。
           startLoop();
         }
         renderOnce();
+
+        // 原文、翻译、字体和窗口尺寸变更合并到同一次测量，始终读取最终 DOM。
+        function scheduleLayout() {
+          if (layoutId || document.hidden) return;
+          stopLoop();
+          layoutId = requestAnimationFrame(function () {
+            layoutId = 0;
+            if (document.hidden) return;
+            relayoutCurrentLine();
+            startLoop();
+          });
+        }
 
         function relayoutCurrentLine() {
           if (renderMode === 'words') {
@@ -1893,7 +1794,7 @@
             renderMode === 'title' ? 'title' : 'plain'
           );
           updateMarquee(elTline, elTlineTrack, tMarquee);
-          renderOnce();
+          render(true);
         }
 
         // ---- 字体 / 配置 ----
@@ -1911,7 +1812,7 @@
           if (alignMode === 'left') document.body.classList.add('align-left');
           else if (alignMode === 'right') document.body.classList.add('align-right');
           fitWindowHeight(!!forceHeight);
-          requestAnimationFrame(relayoutCurrentLine);
+          scheduleLayout();
         }
         function fitWindowHeight(force) {
           var secondLineH = layoutMode === 'single' ? 0 : 6 + fontSize * 0.55 * 1.3;
@@ -1924,7 +1825,14 @@
         function setLockedUI(locked) {
           document.body.classList.toggle('locked', locked);
         }
-        function applyConfig(cfg) {
+        function setAnimationFps(fps) {
+          if (fps !== 0 && fps !== 30 && fps !== 60 && fps !== 120) return;
+          animationFps = fps;
+        }
+        function applyConfig(cfg, initial) {
+          setAnimationFps(cfg.animationFps);
+          if (!initial && 'animationFps' in cfg && Object.keys(cfg).length === 1) return;
+          var previousMode = colorMode;
           if (typeof cfg.fontSize === 'number' && cfg.fontSize >= 18) {
             fontSize = Math.min(54, cfg.fontSize);
           }
@@ -1965,19 +1873,16 @@
             renderMode = '';
           }
           if (typeof cfg.locked === 'boolean') setLockedUI(cfg.locked);
+          if (previousMode !== colorMode) {
+            if (colorMode === 'cover' && coverUrl && !coverColors) extractCoverColors(coverUrl);
+            else cancelCover();
+          }
           applyFont();
           applyColors();
         }
 
         // ---- 事件 ----
-        T.event.listen('osd-state', function (e) {
-          var s = e.payload || {};
-          if (typeof s.progress === 'number') {
-            base = s.progress;
-            baseAt = performance.now();
-          }
-          if (typeof s.playing === 'boolean') playing = s.playing;
-          var track = s.currentTrack || {};
+        function updateTrack(track) {
           var name = track.name || '';
           var artists = (track.ar || track.artists || [])
             .map(function (a) {
@@ -2006,33 +1911,49 @@
               extractCoverColors(pic);
             }
           }
-          renderOnce();
+        }
+        var receivedTrack = false;
+        var receivedPlaying = false;
+        var receivedProgress = false;
+        var pendingConfig = {};
+        function updatePlayback(s, force) {
+          var wasPlaying = playing;
+          var previousFps = animationFps;
+          var previousTitle = trackTitle;
+          var previousId = curId;
+          var current = now();
+          setAnimationFps(s.animationFps);
+          if (Number.isFinite(s.progress)) receivedProgress = true;
+          base = Number.isFinite(s.progress) ? s.progress : current;
+          baseAt = performance.now();
+          if (typeof s.playing === 'boolean') {
+            receivedPlaying = true;
+            playing = s.playing;
+          }
+          if ('currentTrack' in s) {
+            receivedTrack = true;
+            updateTrack(s.currentTrack || {});
+          }
+          var drift = Math.abs(current - base);
+          var changed = wasPlaying !== playing || previousId !== curId || previousTitle !== trackTitle;
+          if (force || changed || previousFps !== animationFps || drift > 0.02) {
+            renderOnce(force || changed || drift > 0.25);
+          }
+        }
+        T.event.listen('osd-state', function (e) {
+          updatePlayback(e.payload || {});
         });
         T.event.listen('osd-seek', function (e) {
-          if (typeof e.payload === 'number') {
-            base = e.payload;
-            baseAt = performance.now();
-            resetProgressAnim();
-            lastAppliedMainW = -1;
-            lastAppliedTW = -1;
-            renderOnce();
-            if (renderMode === 'mask' && curIdx >= 0 && curIdx < lines.length) {
-              var l = lines[curIdx];
-              var d = Math.max(0.05, (l.end || l.t + 3) - l.t);
-              applyHighlightRatio((base - l.t) / d, true);
-            }
-          }
+          if (Number.isFinite(e.payload)) updatePlayback({ progress: e.payload }, true);
         });
         T.event.listen('osd-playing', function (e) {
-          base = now();
-          baseAt = performance.now();
-          playing = !!e.payload;
-          renderOnce();
+          updatePlayback({ playing: !!e.payload }, true);
         });
         T.event.listen('osd-locked', function (e) {
           setLockedUI(!!e.payload);
         });
         T.event.listen('osd-config', function (e) {
+          if (pendingConfig) Object.assign(pendingConfig, e.payload);
           applyConfig(e.payload || {});
           renderOnce();
         });
@@ -2102,8 +2023,10 @@
           applyColors();
           saveConfig({ colorMode: colorMode });
           if (colorMode === 'cover' && coverUrl) extractCoverColors(coverUrl);
+          else cancelCover();
         });
         elPick1.addEventListener('input', function () {
+          cancelCover();
           fontColor = elPick1.value;
           colorMode = 'custom';
           applyColors();
@@ -2115,6 +2038,7 @@
           saveConfig({ fontColor: fontColor, colorMode: 'custom' });
         });
         elPick2.addEventListener('input', function () {
+          cancelCover();
           fontColor2 = elPick2.value;
           colorMode = 'custom';
           applyColors();
@@ -2135,19 +2059,53 @@
         document.addEventListener('contextmenu', function (e) {
           e.preventDefault();
         });
-        window.addEventListener('resize', function () {
-          requestAnimationFrame(relayoutCurrentLine);
+        window.addEventListener('resize', scheduleLayout);
+        function pauseRendering() {
+          stopLoop();
+          cancelAnimationFrame(layoutId);
+          layoutId = 0;
+          cancelCover();
+        }
+        window.addEventListener('pagehide', function () {
+          pauseRendering();
+          loadSeq++;
+          if (lyricRequest) lyricRequest.abort();
+        });
+        document.addEventListener('visibilitychange', function () {
+          if (document.hidden) {
+            pauseRendering();
+            return;
+          }
+          // 隐藏期间只同步播放时钟。恢复时按最新时间直接定位并重新测量。
+          if (colorMode === 'cover' && coverUrl && !coverColors) extractCoverColors(coverUrl);
+          renderOnce(true);
+          scheduleLayout();
         });
 
         // ---- 初始化 ----
         applyColors();
-        setPlainLine('等待播放…', '');
+        // 暂停时主窗口不再定期推送，通过本地状态恢复刚打开的歌词窗口。
+        fetch('/player', { cache: 'no-store' })
+          .then(function (r) { return r.json(); })
+          .then(function (state) {
+            if (!state || !state.currentTrack || receivedTrack) return;
+            // 初始化期间可能已收到 seek 或暂停。只填充尚未同步的字段。
+            if (receivedProgress) delete state.progress;
+            if (receivedPlaying) delete state.playing;
+            if (animationFps !== null) delete state.animationFps;
+            updatePlayback(state, true);
+          })
+          .catch(function () {});
         invoke('osdGetConfig')
           .then(function (cfg) {
-            applyConfig(cfg || {});
+            applyConfig(Object.assign({}, cfg, pendingConfig), true);
+            renderOnce(true);
           })
           .catch(function () {
             applyFont();
+          })
+          .finally(function () {
+            pendingConfig = null;
           });
       })();
     </script>

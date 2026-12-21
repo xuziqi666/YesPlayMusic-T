@@ -12,12 +12,42 @@
  * window.require 调用执行）。
  */
 
-import { toRaw } from 'vue';
+import { toRaw, watch } from 'vue';
+import { powerState } from '@/utils/powerState';
 import defaultShortcuts from '@/utils/shortcuts';
-import { isAndroidEnv, mobileState, syncAndroidPlayback } from '@/utils/mobile';
+import {
+  isAndroidEnv,
+  isWindowsTauri,
+  mobileState,
+  syncAndroidPlayback,
+} from '@/utils/mobile';
+import { isQQTrackId } from '@/utils/trackSource';
+
+export function revealAfterPaint() {
+  if (!isWindowsTauri()) return;
+  const { ipcRenderer } = window.require('electron');
+  ipcRenderer.send('mainWindowReady');
+  const reveal = () => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => ipcRenderer.send('mainWindowPainted'));
+    });
+  };
+  // WebView2 启动时可能在首次内容合成之前就执行两个动画帧。
+  if (!window.PerformanceObserver?.supportedEntryTypes?.includes('paint')) {
+    reveal();
+    return;
+  }
+  const observer = new PerformanceObserver(entries => {
+    if (!entries.getEntriesByName('first-contentful-paint').length) return;
+    observer.disconnect();
+    reveal();
+  });
+  observer.observe({ type: 'paint', buffered: true });
+}
 
 if (process.env.IS_TAURI) {
   const tauri = () => window.__TAURI__;
+  const windows = isWindowsTauri();
 
   // channel -> [callback]，应用内快捷键直接走本地分发
   const localListeners = {};
@@ -127,8 +157,9 @@ if (process.env.IS_TAURI) {
         pre.textContent =
           '应用启动失败：\n\n' +
           String(msg).slice(0, 2000) +
-          '\n\n（详情见 %APPDATA%/com.qier222.yesplaymusic-t/error.log）';
+          `\n\n（详情见 ${import.meta.env.VITE_APP_NAME} 应用数据目录中的 error.log）`;
         el.appendChild(pre);
+        revealAfterPaint();
       }
     } catch (_) {
       /* #app 可能尚未就绪，静默忽略 */
@@ -208,7 +239,7 @@ if (process.env.IS_TAURI) {
   const getShortcuts = () => {
     const storeShortcuts =
       window.__YPM_STORE__?.state?.settings?.shortcuts ||
-      window.yesplaymusic?.store?.state?.settings?.shortcuts;
+      window.cirrus?.store?.state?.settings?.shortcuts;
     if (Array.isArray(storeShortcuts) && storeShortcuts.length) {
       return storeShortcuts;
     }
@@ -252,16 +283,8 @@ if (process.env.IS_TAURI) {
     }
   });
 
-  // 向 Rust 端推送播放状态（精简 TrackSummary 消除整包 4KB JSON 三重编解码；
-  // 桌面歌词关闭时自动降频至 1.5s，开启时 500ms 保活逐字插值，暂停且未变时零 IPC）
+  // 播放变化即时同步。原生会话接管后由 Rust 直接驱动系统媒体控件和桌面歌词。
   let osdWindowOpen = false;
-  ipcRenderer.on('osdStateChanged', (_e, payload) => {
-    if (typeof payload === 'boolean') {
-      osdWindowOpen = payload;
-    } else if (payload && typeof payload.open === 'boolean') {
-      osdWindowOpen = payload.open;
-    }
-  });
   let lastPushKey = '';
   let lastPushAt = 0;
   let lastSentTrackKey = '';
@@ -299,9 +322,9 @@ if (process.env.IS_TAURI) {
         : '';
     return `${track.id ?? ''}|${track.name ?? ''}|${trackCoverUrl(track)}|${track.dt ?? 0}|${arName}`;
   };
-  setInterval(async () => {
-    const player = window.yesplaymusic?.player;
-    if (!player) return;
+  const syncState = async (force = false) => {
+    const player = window.cirrus?.player;
+    if (!player || player.nativeBackground) return;
     try {
       const seek = player._howler ? player.seek(null, false) : player._progress;
       const currentTrack = getCurrentTrack(player);
@@ -327,21 +350,30 @@ if (process.env.IS_TAURI) {
 
       const api = tauri()?.core;
       const track = currentTrack?.name ? toRaw(currentTrack) : null;
-      const cover = android ? null : updateTaskbarCoverTarget(track);
+      const cover =
+        android || powerState.level >= 2
+          ? null
+          : updateTaskbarCoverTarget(track);
       if (statePushInFlight || !api) return;
       const trackKey = getTrackFastKey(track);
       const trackChanged = trackKey !== lastSentTrackKey;
+      const pendingTasks = player._sleepTimer?.mode === 'countdown';
       const pushKey = `${playing ? 1 : 0}|${loading ? 1 : 0}|${Math.round((progress || 0) * 10)}`;
       const statusChanged =
         trackChanged || pushKey.slice(0, 4) !== lastPushKey.slice(0, 4);
       const minIntervalMs = osdWindowOpen ? 450 : 1450;
       const nowMs = Date.now();
       const shouldPush =
+        force ||
         statusChanged ||
         ((playing || pushKey !== lastPushKey) &&
           nowMs - lastPushAt >= minIntervalMs);
       if (shouldPush) {
         const state = { progress, playing, loading };
+        if (windows) {
+          state.pendingTasks = pendingTasks;
+          state.nativeBackground = false;
+        }
         if (trackChanged) {
           state.currentTrack = buildTrackSummary(track);
         }
@@ -359,7 +391,62 @@ if (process.env.IS_TAURI) {
     } catch (e) {
       /* 播放器未就绪时静默忽略 */
     }
-  }, 500);
+  };
+
+  let stateTimer;
+  let syncRequested = false;
+  const scheduleStateSync = async (force = true) => {
+    clearTimeout(stateTimer);
+    const player = window.cirrus?.player;
+    if (!player || player.nativeBackground) {
+      lastSentTrackKey = '';
+      return;
+    }
+    if (statePushInFlight) {
+      syncRequested = true;
+      return;
+    }
+    await syncState(force);
+    if (syncRequested) {
+      syncRequested = false;
+      return scheduleStateSync();
+    }
+    if (!player._playing || player.nativeBackground) return;
+    const delay = osdWindowOpen ? 500 : powerState.level >= 2 ? 3000 : 1500;
+    stateTimer = setTimeout(() => scheduleStateSync(false), delay);
+  };
+
+  ipcRenderer.on('osdStateChanged', (_e, payload) => {
+    if (typeof payload === 'boolean') {
+      osdWindowOpen = payload;
+    } else if (typeof payload?.open === 'boolean') {
+      osdWindowOpen = payload.open;
+    }
+    if (windows) scheduleStateSync();
+  });
+
+  if (!windows) {
+    setInterval(syncState, 500);
+  } else {
+    // store 在桥接模块之后初始化。暂停时只监听状态或拖动进度，不轮询。
+    queueMicrotask(() => {
+      const player = window.cirrus?.player;
+      if (!player) return;
+      watch(
+        () => [
+          player.nativeBackground,
+          player._playing,
+          player._loading,
+          getTrackFastKey(getCurrentTrack(player)),
+          player._sleepTimer?.mode,
+          player._playing ? null : player._progress,
+          powerState.level,
+        ],
+        () => scheduleStateSync(),
+        { immediate: true }
+      );
+    });
+  }
 
   // ---- 任务栏缩略图封面：前端取图 → base64 → Rust DWM ----
   const trackCoverUrl = track => {
@@ -372,11 +459,11 @@ if (process.env.IS_TAURI) {
       ? fallback
       : '';
   };
-  const normalizeCoverUrl = pic => {
+  const taskbarCoverUrl = track => {
+    const pic = trackCoverUrl(track);
     if (!pic) return '';
-    const str = String(pic);
-    if (str.startsWith('/')) return str;
-    let base = str.split('?')[0];
+    if (pic.startsWith('/') || isQQTrackId(track?.id)) return pic;
+    let base = pic.split('?')[0];
     if (base.startsWith('http://')) base = 'https://' + base.slice(7);
     return base + '?param=256y256';
   };
@@ -395,7 +482,7 @@ if (process.env.IS_TAURI) {
   };
 
   const updateTaskbarCoverTarget = track => {
-    const url = normalizeCoverUrl(trackCoverUrl(track));
+    const url = taskbarCoverUrl(track);
     const trackId = track?.id;
     if (
       taskbarCoverTarget?.trackId === trackId &&
@@ -416,17 +503,18 @@ if (process.env.IS_TAURI) {
   };
 
   const isCurrentCover = target => {
-    const track = getCurrentTrack(window.yesplaymusic?.player);
+    const track = getCurrentTrack(window.cirrus?.player);
     return (
       target === taskbarCoverTarget &&
       track?.id === target.trackId &&
-      normalizeCoverUrl(trackCoverUrl(track)) === target.url
+      taskbarCoverUrl(track) === target.url
     );
   };
 
   const pushTaskbarCover = target => {
     const { url } = target;
     if (
+      powerState.level >= 2 ||
       !isCurrentCover(target) ||
       url === committedCoverUrl ||
       inFlightCoverUrl ||
@@ -458,7 +546,8 @@ if (process.env.IS_TAURI) {
     };
     img.onerror = () => finish(false);
     img.onload = async () => {
-      if (!isCurrentCover(target)) return finish(false);
+      if (powerState.level >= 2 || !isCurrentCover(target))
+        return finish(false);
       coverImage = undefined;
       try {
         const size = 256;

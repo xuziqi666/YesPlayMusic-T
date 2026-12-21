@@ -1,6 +1,8 @@
 // Pear Wall 封面四象限柔雾取色引擎
 // 从封面提取 4 组柔和深色系主色调驱动播放页流体网格，兼顾生命力与白色文字高对比度
 
+import { loadCanvasImage } from '@/utils/imageCache';
+
 const MAX_CACHE = 48;
 const paletteCache = new Map();
 
@@ -154,15 +156,24 @@ function fallbackPaletteFromSeed(seedStr) {
   };
 }
 
-function sampleImageQuadrants(img) {
-  const size = 24;
+function samplePixels(img, size) {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return null;
-  ctx.drawImage(img, 0, 0, size, size);
-  const { data } = ctx.getImageData(0, 0, size, size);
+  try {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, size, size);
+    return ctx.getImageData(0, 0, size, size).data;
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+}
+
+function sampleImageQuadrants(img) {
+  const size = 24;
+  const data = samplePixels(img, size);
+  if (!data) return null;
   const sums = [
     [0, 0, 0, 0],
     [0, 0, 0, 0],
@@ -215,13 +226,8 @@ const gradientCache = new Map();
 
 function sampleDominantRgb(img, darkMuted = false) {
   const size = 24;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return null;
-  ctx.drawImage(img, 0, 0, size, size);
-  const { data } = ctx.getImageData(0, 0, size, size);
+  const data = samplePixels(img, size);
+  if (!data) return null;
 
   let bestScore = -1;
   let bestRgb = null;
@@ -270,88 +276,53 @@ function buildVibrantGradientFromRgb([r, g, b]) {
   return `linear-gradient(to top left, rgb(${r1}, ${g1}, ${b1}), rgb(${r2}, ${g2}, ${b2}))`;
 }
 
-export function extractCoverGradient(url, { darkMuted = false } = {}) {
-  if (!url || typeof window === 'undefined' || typeof Image === 'undefined') {
-    return Promise.resolve('');
+async function sampleCover(url, signal, timeout, sample) {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  const timer = setTimeout(cancel, timeout);
+  signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    const img = await loadCanvasImage(url, controller.signal);
+    return img && !controller.signal.aborted ? sample(img) : null;
+  } catch {
+    // CDN 未开放跨域读取时使用原有的兜底配色。
+    return null;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    clearTimeout(timer);
   }
-  const cacheKey = `${darkMuted ? 'dm' : 'v'}|${url}`;
-  const cached = gradientCache.get(cacheKey);
-  if (cached) return Promise.resolve(cached);
-
-  return new Promise(resolve => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.decoding = 'async';
-    let settled = false;
-    const finish = gradient => {
-      if (settled) return;
-      settled = true;
-      if (gradient) {
-        if (gradientCache.size >= MAX_CACHE) {
-          const first = gradientCache.keys().next().value;
-          if (first !== undefined) gradientCache.delete(first);
-        }
-        gradientCache.set(cacheKey, gradient);
-      }
-      resolve(gradient || '');
-    };
-    const timer = setTimeout(() => finish(''), 2500);
-    img.onload = () => {
-      clearTimeout(timer);
-      try {
-        const rgb = sampleDominantRgb(img, darkMuted);
-        finish(rgb ? buildVibrantGradientFromRgb(rgb) : '');
-      } catch {
-        finish('');
-      }
-    };
-    img.onerror = () => {
-      clearTimeout(timer);
-      finish('');
-    };
-    img.src = url;
-  });
 }
 
-export function extractCoverPalette(url, seedKey = '') {
-  if (!url || typeof window === 'undefined' || typeof Image === 'undefined') {
-    return Promise.resolve(fallbackPaletteFromSeed(seedKey));
+export async function extractCoverGradient(
+  url,
+  { darkMuted = false, signal } = {}
+) {
+  if (!url || signal?.aborted || typeof Image === 'undefined') return '';
+  const cacheKey = `${darkMuted ? 'dm' : 'v'}|${url}`;
+  const cached = gradientCache.get(cacheKey);
+  if (cached) return cached;
+  const rgb = await sampleCover(url, signal, 2500, img =>
+    sampleDominantRgb(img, darkMuted)
+  );
+  if (!rgb || signal?.aborted) return '';
+  const gradient = buildVibrantGradientFromRgb(rgb);
+  if (gradientCache.size >= MAX_CACHE) {
+    gradientCache.delete(gradientCache.keys().next().value);
+  }
+  gradientCache.set(cacheKey, gradient);
+  return gradient;
+}
+
+export async function extractCoverPalette(url, seedKey = '', { signal } = {}) {
+  if (!url || signal?.aborted || typeof Image === 'undefined') {
+    return fallbackPaletteFromSeed(seedKey);
   }
   const cached = paletteCache.get(url);
-  if (cached) return Promise.resolve(cached);
-
-  return new Promise(resolve => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.decoding = 'async';
-    let settled = false;
-    const finish = palette => {
-      if (settled) return;
-      settled = true;
-      putCache(url, palette);
-      resolve(palette);
-    };
-    const timer = setTimeout(() => {
-      finish(fallbackPaletteFromSeed(seedKey || url));
-    }, 2200);
-
-    img.onload = () => {
-      clearTimeout(timer);
-      try {
-        const quads = sampleImageQuadrants(img);
-        if (quads) {
-          finish(buildMeshPalette(quads));
-          return;
-        }
-      } catch {
-        // 跨域未返回 ACAO 头时安全降级为基于封面的稳定柔和色板
-      }
-      finish(fallbackPaletteFromSeed(seedKey || url));
-    };
-    img.onerror = () => {
-      clearTimeout(timer);
-      finish(fallbackPaletteFromSeed(seedKey || url));
-    };
-    img.src = url;
-  });
+  if (cached) return cached;
+  const quads = await sampleCover(url, signal, 2200, sampleImageQuadrants);
+  const palette = quads
+    ? buildMeshPalette(quads)
+    : fallbackPaletteFromSeed(seedKey || url);
+  if (!signal?.aborted) putCache(url, palette);
+  return palette;
 }

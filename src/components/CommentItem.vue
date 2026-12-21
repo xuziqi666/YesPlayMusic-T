@@ -1,9 +1,9 @@
 <template>
   <div class="comment-item" :class="{ reply: isReply }">
     <img
+      v-cached-image:small="$filters.resizeImage(comment.user.avatarUrl, 64)"
       decoding="async"
       class="avatar"
-      :src="$filters.resizeImage(comment.user.avatarUrl, 64)"
       loading="lazy"
     />
     <div class="comment-main">
@@ -45,8 +45,11 @@
 </template>
 
 <script>
+import { vCachedImage } from '@/utils/imageCache';
+
 export default {
   name: 'CommentItem',
+  directives: { cachedImage: vCachedImage },
   props: {
     comment: { type: Object, required: true },
     isReply: { type: Boolean, default: false },

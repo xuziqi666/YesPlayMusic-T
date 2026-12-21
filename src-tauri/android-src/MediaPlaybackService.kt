@@ -113,7 +113,7 @@ class MediaPlaybackService : Service() {
   private val coverExecutor = Executors.newSingleThreadExecutor()
   private val mainHandler = Handler(Looper.getMainLooper())
 
-  private var curTitle: String = "YesPlayMusic-T"
+  private var curTitle: String = "Cirrus"
   private var curArtist: String = ""
   private var curAlbum: String = ""
   private var curCoverUrl: String = ""
@@ -141,7 +141,7 @@ class MediaPlaybackService : Service() {
     super.onCreate()
     createNotificationChannel()
 
-    mediaSession = MediaSessionCompat(this, "YesPlayMusic-T").apply {
+    mediaSession = MediaSessionCompat(this, "Cirrus").apply {
       setCallback(object : MediaSessionCompat.Callback() {
         override fun onPlay() {
           MainActivity.dispatchCommand("play")
@@ -172,7 +172,7 @@ class MediaPlaybackService : Service() {
     }
 
     val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "YesPlayMusicT::PlaybackWakeLock").apply {
+    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Cirrus::PlaybackWakeLock").apply {
       setReferenceCounted(false)
     }
 

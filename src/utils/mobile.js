@@ -7,6 +7,10 @@ export function isAndroidEnv() {
   return /Android/i.test(navigator.userAgent || '');
 }
 
+export function isWindowsTauri() {
+  return process.env.IS_WINDOWS_TAURI === true && !isAndroidEnv();
+}
+
 export const mobileState = reactive({
   isAndroid: isAndroidEnv(),
   isMobile: false,
@@ -119,7 +123,7 @@ export function goBackMobile(store, router) {
   return true;
 }
 
-export function applySafeInsets(topDp, bottomDp) {
+function applySafeInsets(topDp, bottomDp) {
   if (typeof document === 'undefined') return;
   const top = Math.max(0, Math.min(96, Math.round(Number(topDp) || 0)));
   const bottom = Math.max(0, Math.min(96, Math.round(Number(bottomDp) || 0)));
@@ -245,7 +249,7 @@ export function syncAndroidPlayback(
     Math.round(Number(track.dt || track.duration || 0))
   );
   const coverUrl = resolveAndroidCoverUrl(track);
-  const title = String(track.name || 'YesPlayMusic-T');
+  const title = String(track.name);
   const artist = (track.ar || track.artists || [])
     .map(a => a?.name)
     .filter(Boolean)

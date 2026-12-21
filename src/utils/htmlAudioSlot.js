@@ -1,9 +1,68 @@
-import { markRaw } from 'vue';
-
-function clampVolume(v) {
+export function clampVolume(v) {
   const n = Number(v);
   if (!Number.isFinite(n)) return 1;
   return Math.max(0, Math.min(1, n));
+}
+
+export class AudioEvents {
+  constructor() {
+    this._listeners = new Map();
+  }
+
+  _emit(event, ...args) {
+    const list = this._listeners.get(event);
+    if (!list || list.length === 0) return;
+    const snapshot = list.slice();
+    for (const entry of snapshot) {
+      if (entry.once) {
+        this.off(event, entry.fn);
+      }
+      try {
+        entry.fn(...args);
+      } catch (err) {
+        console.error(`[AudioSlot] listener(${event}) error`, err);
+      }
+    }
+  }
+
+  on(event, fn) {
+    if (typeof fn !== 'function') return this;
+    let list = this._listeners.get(event);
+    if (!list) {
+      list = [];
+      this._listeners.set(event, list);
+    }
+    list.push({ fn, once: false });
+    return this;
+  }
+
+  once(event, fn) {
+    if (typeof fn !== 'function') return this;
+    let list = this._listeners.get(event);
+    if (!list) {
+      list = [];
+      this._listeners.set(event, list);
+    }
+    list.push({ fn, once: true });
+    return this;
+  }
+
+  off(event, fn) {
+    if (!event) {
+      this._listeners.clear();
+      return this;
+    }
+    const list = this._listeners.get(event);
+    if (!list) return this;
+    if (!fn) {
+      this._listeners.delete(event);
+    } else {
+      const next = list.filter(item => item.fn !== fn);
+      if (next.length) this._listeners.set(event, next);
+      else this._listeners.delete(event);
+    }
+    return this;
+  }
 }
 
 /**
@@ -12,8 +71,9 @@ function clampVolume(v) {
  * 每个实例独占一个干净 `<audio>` 元素，在赋值 `src` 之前按需设置 `crossOrigin='anonymous'`，
  * 避免连接池复用污染；使用 `canplay` 判定就绪态以适配 206 Range 与慢速无损流。
  */
-export class HtmlAudioSlot {
+export class HtmlAudioSlot extends AudioEvents {
   constructor({ src, volume = 1, preload = true, needsCors = false } = {}) {
+    super();
     const audio = new Audio();
     if (needsCors) {
       audio.crossOrigin = 'anonymous';
@@ -29,7 +89,6 @@ export class HtmlAudioSlot {
     this._volume = audio.volume;
     this._pendingSeek = null;
     this._fadeTimer = null;
-    this._listeners = new Map();
     this._playToken = 0;
 
     this._onReady = () => {
@@ -95,61 +154,6 @@ export class HtmlAudioSlot {
       clearInterval(this._fadeTimer);
       this._fadeTimer = null;
     }
-  }
-
-  _emit(event, ...args) {
-    const list = this._listeners.get(event);
-    if (!list || list.length === 0) return;
-    const snapshot = list.slice();
-    for (const entry of snapshot) {
-      if (entry.once) {
-        this.off(event, entry.fn);
-      }
-      try {
-        entry.fn(...args);
-      } catch (err) {
-        console.error(`[HtmlAudioSlot] listener(${event}) error`, err);
-      }
-    }
-  }
-
-  on(event, fn) {
-    if (typeof fn !== 'function') return this;
-    let list = this._listeners.get(event);
-    if (!list) {
-      list = [];
-      this._listeners.set(event, list);
-    }
-    list.push({ fn, once: false });
-    return this;
-  }
-
-  once(event, fn) {
-    if (typeof fn !== 'function') return this;
-    let list = this._listeners.get(event);
-    if (!list) {
-      list = [];
-      this._listeners.set(event, list);
-    }
-    list.push({ fn, once: true });
-    return this;
-  }
-
-  off(event, fn) {
-    if (!event) {
-      this._listeners.clear();
-      return this;
-    }
-    const list = this._listeners.get(event);
-    if (!list) return this;
-    if (!fn) {
-      this._listeners.delete(event);
-    } else {
-      const next = list.filter(item => item.fn !== fn);
-      if (next.length) this._listeners.set(event, next);
-      else this._listeners.delete(event);
-    }
-    return this;
   }
 
   state() {
@@ -312,13 +316,4 @@ export class HtmlAudioSlot {
     }
     return this;
   }
-}
-
-export function createAudioSlot(options, needsWebAudio = false) {
-  return markRaw(
-    new HtmlAudioSlot({
-      ...options,
-      needsCors: Boolean(needsWebAudio),
-    })
-  );
 }

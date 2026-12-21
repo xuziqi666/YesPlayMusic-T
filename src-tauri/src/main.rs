@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    yesplaymusic_lib::run()
+    cirrus_lib::run()
 }

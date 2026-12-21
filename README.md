@@ -1,19 +1,19 @@
-# YesPlayMusic-T
+# Cirrus
 
-YesPlayMusic-T 是面向 Windows 10/11 的 YesPlayMusic 现代化重构版。桌面运行时从 Electron 全面迁移至 **Tauri 2 + Rust + WebView2**，前端框架升级至 **Vue 3.5 + Vite 6**，在保留简洁高颜值体验的同时，大幅降低体积与内存占用，并补齐了真无损/Hi-Res 音质链路、下一首预加载、本地音乐、10 段均衡器、Windows 原生 SMTC 与任务栏控制、桌面歌词、Win11 云母材质等桌面端特性。
+Cirrus 是面向 Windows 10/11 的音乐播放器，基于 YesPlayMusic 重构。桌面运行时从 Electron 全面迁移至 **Tauri 2 + Rust + WebView2**，前端框架升级至 **Vue 3.5 + Vite 6**，在保留简洁高颜值体验的同时，大幅降低体积与内存占用，并补齐了真无损/Hi-Res 音质链路、下一首预加载、本地音乐、10 段均衡器、Windows 原生 SMTC 与任务栏控制、桌面歌词、Win11 云母材质等桌面端特性。
 
-> 安装包下载：[GitHub Releases (Latest)](https://github.com/Saki201/YesPlayMusic-T/releases/latest)
+> 上游版本下载：[GitHub Releases (Latest)](https://github.com/Saki201/YesPlayMusic-T/releases/latest)
 >
 > 本仓库当前专注 Windows 10/11 x64 桌面体验；macOS Touch Bar / Dock、Linux MPRIS / osdlyrics 等旧跨平台特性不在当前发布范围内。
 
 ## 项目状态
 
-- **当前版本**：[v1.4.1](https://github.com/Saki201/YesPlayMusic-T/releases/tag/v1.4.1)
+- **当前版本**：v1.4.8
 - **桌面端主线**：Tauri 2 + Rust（axum + `ncm-api-rs`）+ WebView2
 - **前端主线**：Vue 3.5 + Vite 6 + Vuex 4 + Vue Router 4 + Vue I18n 9
 - **包管理器**：pnpm（Node.js >= 18）
 - **目标平台**：Windows 10 / 11 x64
-- **安装包格式**：NSIS 安装包（`YesPlayMusic-T_*_x64-setup.exe`）与绿色便携版（`YesPlayMusic-T_*_x64-portable.zip`）
+- **安装包格式**：NSIS 安装包（`Cirrus_*_x64-setup.exe`）与绿色便携版（`Cirrus_*_x64-portable.zip`）
 
 ## 功能亮点
 
@@ -129,9 +129,9 @@ pnpm tauri:portable
 构建产物位置：
 
 ```text
-src-tauri/target/release/yesplaymusic-t.exe
-src-tauri/target/release/bundle/nsis/YesPlayMusic-T_*_x64-setup.exe
-src-tauri/target/release/bundle/portable/YesPlayMusic-T_*_x64-portable.zip
+src-tauri/target/release/Cirrus.exe
+src-tauri/target/release/bundle/nsis/Cirrus_*_x64-setup.exe
+src-tauri/target/release/bundle/portable/Cirrus_*_x64-portable.zip
 ```
 
 仅启动 Web 前端开发服务器：
@@ -195,7 +195,7 @@ images/                 README 截图资源
 
 ## Windows 桌面端截图
 
-以下画面取自 Windows 上的独立 WebView2 窗口，加载本机 YesPlayMusic-T v1.4.1 客户端提供的界面资源。
+以下画面取自 Windows 上的独立 WebView2 窗口，展示更名前的 v1.4.1 客户端界面。
 
 ### 首页
 

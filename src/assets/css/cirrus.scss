@@ -1,0 +1,105 @@
+// Keep the desktop layout independent of the narrow web and Android shells.
+html[data-mobile='false'] {
+  --pt-rail: 262px;
+  --pt-gap: clamp(18px, 2.6vw, 30px);
+  --pt-inset: calc(var(--pt-rail) + var(--pt-gap));
+  --pt-blur: 24px;
+  --pt-tint: 0.4;
+
+  body[data-theme] {
+    margin: 0;
+    --color-primary: #fa2d48;
+    --color-text: #0d0d0f;
+    --pt-muted: rgb(20 18 24 / 62%);
+    --pt-canvas: linear-gradient(130deg, #fff, #fafafa);
+    --pt-card: rgb(248 248 250 / 94%);
+    --pt-glass: rgb(255 255 255 / 35%);
+    --pt-edge: rgb(255 255 255 / 66%);
+    --pt-hover: rgb(0 0 0 / 6%);
+    --color-secondary: var(--pt-muted);
+    --color-primary-bg: color-mix(
+      in srgb,
+      var(--color-primary) 10%,
+      var(--color-solid-bg)
+    );
+    --color-primary-bg-for-transparent: color-mix(
+      in srgb,
+      var(--color-primary) 12%,
+      transparent
+    );
+    --color-secondary-bg-for-transparent: var(--pt-hover);
+    --color-track-hover-bg: var(--pt-hover);
+    --color-track-playing-bg: var(--color-primary-bg-for-transparent);
+    --color-track-playing-hover-bg: color-mix(
+      in srgb,
+      var(--color-primary) 18%,
+      transparent
+    );
+    --color-track-playing-border: color-mix(
+      in srgb,
+      var(--color-primary) 28%,
+      transparent
+    );
+  }
+
+  body[data-theme='dark'] {
+    --color-primary: #ff4260;
+    --color-text: #fff;
+    --color-solid-bg: #18181b;
+    --pt-muted: rgb(255 255 255 / 68%);
+    --pt-canvas: #0e0e12;
+    --pt-tint: 0.32;
+    --pt-card: rgb(32 32 37 / 92%);
+    --pt-glass: rgb(26 26 30 / 56%);
+    --pt-edge: rgb(255 255 255 / 15%);
+    --pt-hover: rgb(255 255 255 / 9%);
+  }
+
+  #app > main.main-stage {
+    inset: 0;
+    .tab-scroller {
+      padding: 50px var(--pt-gap) 100px var(--pt-inset);
+    }
+    .tab-scroller.home-pane {
+      padding: 0;
+    }
+    .tab-scroller.settings-pane {
+      container: settings / inline-size;
+      overflow: clip;
+      padding: 52px 14px 14px calc(var(--pt-rail) + 14px);
+
+      &.player-pinned {
+        padding-bottom: 86px;
+      }
+    }
+    &.scroll-locked .settings-page .container {
+      overflow: hidden;
+    }
+  }
+
+  #app .queue-overlay,
+  #app.has-player .dl-overlay {
+    inset: 0 0 80px;
+  }
+  #app .queue-drawer,
+  #app .dl-drawer {
+    margin: 50px 12px 0 0;
+    height: calc(100% - 50px);
+    border-radius: 20px;
+    border: 1px solid var(--pt-edge);
+    box-sizing: border-box;
+    padding-top: 0;
+    overflow: hidden;
+  }
+  #app .dl-overlay,
+  #app .queue-scrim {
+    background: transparent;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    #app > main .tab-scroller:not(.home-pane),
+    #app > main .home-pane .home {
+      transition: padding-left 240ms ease;
+    }
+  }
+}

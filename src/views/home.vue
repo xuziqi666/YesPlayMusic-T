@@ -1,249 +1,320 @@
 <template>
-  <div v-show="show" class="home">
-    <div
-      v-if="settings.showPlaylistsByAppleMusic !== false"
-      class="index-row first-row"
-    >
-      <div class="title"> by Apple Music </div>
-      <CoverRow
-        :type="'playlist'"
-        :items="byAppleMusic"
-        sub-text="appleMusic"
-        :image-size="512"
+  <div class="home">
+    <header class="welcome">
+      <div>{{ dateText }}</div>
+      <h1>{{ greeting }}，{{ data.user?.nickname || '音乐探索者' }}</h1>
+    </header>
+    <div class="home-featured" :class="{ 'has-continue': continueTrack }">
+      <DailyHero
+        :date-text="dateText"
+        :date="today"
+        :tracks="heroTracks"
+        :playlist-id="account ? null : hotChartId"
+        :loading="loading"
+        @retry="loadData"
+      />
+      <ContinueListening
+        v-if="continueTrack"
+        :track="continueTrack"
+        :playing="continuePlaying"
+        :progress="continueProgress"
+        :duration="continueDuration"
+        :queue-size="continueQueueSize"
+        @resume="resumeContinue"
+        @queue="openContinueQueue"
       />
     </div>
-    <div class="index-row">
-      <div class="title">
-        {{ $t('home.recommendPlaylist') }}
-        <router-link to="/explore?category=推荐歌单">{{
-          $t('home.seeMore')
-        }}</router-link>
-      </div>
-      <CoverRow
-        :type="'playlist'"
-        :items="recommendPlaylist.items"
-        sub-text="copywriter"
-      />
-    </div>
-    <div class="index-row">
-      <div class="title"> For You </div>
-      <div class="for-you-row">
-        <DailyTracksCard ref="DailyTracksCard" :active="active" />
-        <FMCard />
-      </div>
-    </div>
-    <div class="index-row">
-      <div class="title">{{ $t('home.recommendArtist') }}</div>
-      <CoverRow
-        type="artist"
-        :column-number="6"
-        :items="recommendArtists.items"
-      />
-    </div>
-    <div class="index-row">
-      <div class="title">
-        {{ $t('home.newAlbum') }}
-        <router-link to="/new-album">{{ $t('home.seeMore') }}</router-link>
-      </div>
-      <CoverRow
-        type="album"
-        :items="newReleasesAlbum.items"
-        sub-text="artist"
-      />
-    </div>
-    <div class="index-row">
-      <div class="title">
-        {{ $t('home.charts') }}
-        <router-link to="/explore?category=排行榜">{{
-          $t('home.seeMore')
-        }}</router-link>
-      </div>
-      <CoverRow
-        type="playlist"
-        :items="topList.items"
-        sub-text="updateFrequency"
-        :image-size="512"
-      />
-    </div>
+    <CoverRail
+      v-if="recommendations.length"
+      title="今日为你推荐"
+      to="/explore?category=推荐歌单"
+      :items="recommendations"
+      show-count
+    />
+    <CoverRail
+      v-if="featured.length"
+      :key="featuredOffset"
+      title="精选好歌单"
+      to="/explore?category=全部"
+      :items="featured"
+      :refreshing="refreshing"
+      show-count
+      @refresh="refreshFeatured"
+    />
+    <CoverRail
+      v-if="charts.length"
+      title="官方排行榜"
+      to="/explore?category=排行榜"
+      :items="charts"
+      sub-text="updateFrequency"
+    />
+    <CoverRail
+      v-if="albums.length"
+      type="album"
+      :title="$t('home.newAlbum')"
+      to="/new-album"
+      :items="albums"
+      sub-text="artist"
+    />
+    <CoverRail
+      v-if="artists.length"
+      type="artist"
+      :title="$t('home.recommendArtist')"
+      :items="artists"
+    />
+    <FMCard v-if="player.personalFMTrack?.id" class="fm-card" />
+    <CoverRail
+      v-if="settings.showPlaylistsByAppleMusic !== false && hasMusic"
+      title="Apple Music"
+      :items="byAppleMusic"
+    />
   </div>
 </template>
 
 <script>
-import { toplists } from '@/api/playlist';
+import { mapState } from 'vuex';
+import {
+  dailyRecommendTracks,
+  getPlaylistDetail,
+  topPlaylist,
+  toplists,
+} from '@/api/playlist';
 import { toplistOfArtists } from '@/api/artist';
 import { newAlbums } from '@/api/album';
 import { byAppleMusic } from '@/utils/staticData';
+import { isAccountLoggedIn } from '@/utils/auth';
 import { getRecommendPlayList } from '@/utils/playList';
-import NProgress from 'nprogress';
-import { mapState } from 'vuex';
-import CoverRow from '@/components/CoverRow.vue';
 import FMCard from '@/components/FMCard.vue';
-import DailyTracksCard from '@/components/DailyTracksCard.vue';
+import DailyHero from '@/components/cirrus/DailyHero.vue';
+import CoverRail from '@/components/cirrus/CoverRail.vue';
+import ContinueListening from '@/components/cirrus/ContinueListening.vue';
+
+const hotChartId = 3778678;
+const pageSize = 12;
+const artistArea = { zh: 1, ea: 2, kr: 3, jp: 4 };
 
 export default {
   name: 'Home',
-  components: { CoverRow, FMCard, DailyTracksCard },
+  components: { DailyHero, CoverRail, ContinueListening, FMCard },
   props: {
     active: { type: Boolean, default: true },
   },
   data() {
     return {
-      show: false,
-      recommendPlaylist: { items: [] },
-      newReleasesAlbum: { items: [] },
-      topList: {
-        items: [],
-        ids: [19723756, 180106, 60198, 3812895, 60131],
-      },
-      recommendArtists: {
-        items: [],
-        indexs: [],
-      },
+      today: new Date(),
+      hotChartId,
+      byAppleMusic,
+      hotTracks: [],
+      recommendations: [],
+      featured: [],
+      featuredOffset: 0,
+      charts: [],
+      albums: [],
+      artists: [],
+      loading: false,
+      refreshing: false,
       lastLoadedAt: 0,
     };
   },
   computed: {
-    ...mapState(['settings']),
-    byAppleMusic() {
-      return byAppleMusic;
+    ...mapState(['settings', 'data', 'player', 'dailyTracks']),
+    account() {
+      return this.data.loginMode === 'account' && isAccountLoggedIn();
+    },
+    accountId() {
+      return this.account ? (this.data.user?.userId ?? 'account') : null;
+    },
+    heroTracks() {
+      return this.account ? this.dailyTracks : this.hotTracks;
+    },
+    hasMusic() {
+      return Boolean(
+        this.heroTracks.length ||
+        this.recommendations.length ||
+        this.featured.length
+      );
+    },
+    continueTrack() {
+      const track = this.player?.currentTrack;
+      return track?.name ? track : null;
+    },
+    continuePlaying() {
+      return Boolean(this.player?.playing);
+    },
+    continueProgress() {
+      return Number(this.player?.progress) || 0;
+    },
+    continueDuration() {
+      return Number(this.player?.currentTrackDuration) || 0;
+    },
+    continueQueueSize() {
+      return Array.isArray(this.player?.list) ? this.player.list.length : 0;
+    },
+    dateText() {
+      const day = this.today.toLocaleDateString('zh-CN', { weekday: 'long' });
+      return `${this.today.getMonth() + 1}月${this.today.getDate()}日 ${day}`;
+    },
+    greeting() {
+      const hour = this.today.getHours();
+      if (hour < 6) return '夜深了';
+      if (hour < 11) return '早上好';
+      if (hour < 14) return '中午好';
+      if (hour < 18) return '下午好';
+      return '晚上好';
     },
   },
   watch: {
     active(val) {
       if (val) this.onActivate();
     },
+    accountId() {
+      this._request = null;
+      this.loading = false;
+      this.$store.commit('updateDailyTracks', []);
+      this.recommendations = [];
+      this.lastLoadedAt = 0;
+      if (this.active) this.loadData();
+    },
   },
   mounted() {
     if (this.active) this.onActivate();
-  },
-  activated() {
-    this.onActivate();
+    window.addEventListener('online', this.onReconnect);
+    window.addEventListener('focus', this.onFocus);
   },
   beforeUnmount() {
-    if (this._progressTimer) {
-      clearTimeout(this._progressTimer);
-      this._progressTimer = null;
-    }
+    this._request = null;
+    window.removeEventListener('online', this.onReconnect);
+    window.removeEventListener('focus', this.onFocus);
   },
   methods: {
+    onFocus() {
+      if (this.active) this.today = new Date();
+    },
+    onReconnect() {
+      if (this.active && !this.loading && !this.hasMusic) this.loadData();
+    },
     onActivate() {
-      this.$nextTick(() => {
-        this.$root?.$refs?.scrollbar?.restorePosition();
-      });
-      // 3 分钟内切回首页直接复用缓存视图，消除切页闪烁与重复请求
-      if (
-        this.show &&
-        this.recommendPlaylist.items.length > 0 &&
-        Date.now() - this.lastLoadedAt < 180000
-      ) {
-        return;
-      }
-      this.lastLoadedAt = Date.now();
+      this.onFocus();
+      this.$nextTick(() => this.$root?.$refs?.scrollbar?.restorePosition());
+      if (this.loading) return;
+      if (this.hasMusic && Date.now() - this.lastLoadedAt < 180000) return;
       this.loadData();
     },
-    loadData() {
-      if (this._progressTimer) clearTimeout(this._progressTimer);
-      this._progressTimer = setTimeout(() => {
-        this._progressTimer = null;
-        if (!this.show) NProgress.start();
-      }, 1000);
-      getRecommendPlayList(10, false)
-        .then(items => {
-          this.recommendPlaylist.items = items;
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (this._progressTimer) {
-            clearTimeout(this._progressTimer);
-            this._progressTimer = null;
-          }
-          NProgress.done();
-          this.show = true;
-        });
-      newAlbums({
-        area: this.settings.musicLanguage ?? 'ALL',
-        limit: 10,
-      }).then(data => {
-        this.newReleasesAlbum.items = data.albums;
-      });
-
-      const toplistOfArtistsAreaTable = {
-        all: null,
-        zh: 1,
-        ea: 2,
-        jp: 4,
-        kr: 3,
-      };
-      toplistOfArtists(
-        toplistOfArtistsAreaTable[this.settings.musicLanguage ?? 'all']
-      ).then(data => {
-        let indexs = [];
-        while (indexs.length < 6) {
-          let tmp = ~~(Math.random() * 100);
-          if (!indexs.includes(tmp)) indexs.push(tmp);
+    async loadData() {
+      const request = Symbol();
+      this._request = request;
+      this.loading = true;
+      const language = this.settings.musicLanguage;
+      const setItems = (key, items) => {
+        if (request !== this._request || !Array.isArray(items)) return;
+        const valid = items.filter(item => item?.id);
+        if (!valid.length) return;
+        if (key === 'dailyTracks') {
+          this.$store.commit('updateDailyTracks', valid);
+        } else {
+          this[key] = valid;
         }
-        this.recommendArtists.indexs = indexs;
-        this.recommendArtists.items = data.list.artists.filter((l, index) =>
-          indexs.includes(index)
-        );
-      });
-      toplists().then(data => {
-        this.topList.items = data.list.filter(l =>
-          this.topList.ids.includes(l.id)
-        );
-      });
-      if (!this.$store.state.dailyTracks?.length) {
-        this.$refs.DailyTracksCard?.loadDailyTracks();
+      };
+
+      // 逐个显示已返回的歌单，单个接口超时仍可浏览其他栏目。
+      await Promise.allSettled([
+        this.account
+          ? dailyRecommendTracks().then(res =>
+              setItems('dailyTracks', res.data.dailySongs)
+            )
+          : getPlaylistDetail(hotChartId).then(res =>
+              setItems('hotTracks', res.playlist?.tracks)
+            ),
+        getRecommendPlayList(pageSize, false).then(items =>
+          setItems('recommendations', items)
+        ),
+        this.refreshFeatured(false),
+        toplists().then(res =>
+          setItems('charts', res.list?.slice(0, pageSize))
+        ),
+        newAlbums({ area: language || 'ALL', limit: pageSize }).then(res =>
+          setItems('albums', res.albums)
+        ),
+        toplistOfArtists(artistArea[language]).then(res =>
+          setItems('artists', res.list?.artists?.slice(0, pageSize))
+        ),
+      ]);
+      if (request === this._request) {
+        this.loading = false;
+        this.lastLoadedAt = Date.now();
       }
+    },
+    async refreshFeatured(next = true) {
+      if (this.refreshing) return;
+      this.refreshing = true;
+      const offset = next
+        ? (this.featuredOffset + pageSize) % 180
+        : this.featuredOffset;
+      try {
+        const { playlists } = await topPlaylist({ limit: pageSize, offset });
+        const items = playlists?.filter(item => item?.id);
+        if (!items?.length) throw new Error('暂无精选歌单');
+        this.featured = items;
+        this.featuredOffset = offset;
+      } catch {
+        if (next)
+          this.$store.dispatch('showToast', '精选歌单刷新失败，请稍后重试');
+      } finally {
+        this.refreshing = false;
+      }
+    },
+    resumeContinue() {
+      if (!this.continueTrack || this.continuePlaying) return;
+      this.player.playOrPause();
+    },
+    openContinueQueue() {
+      this.$store.commit('setShowQueueDrawer', true);
     },
   },
 };
 </script>
 
-<style lang="scss" scoped>
-.index-row {
-  margin-top: 54px;
-}
-.index-row.first-row {
-  margin-top: 32px;
-}
-.playlists {
-  display: flex;
-  flex-wrap: wrap;
-  margin: {
-    right: -12px;
-    left: -12px;
-  }
-  .index-playlist {
-    margin: 12px 12px 24px 12px;
-  }
-}
-
-.title {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-end;
-  margin-bottom: 20px;
-  font-size: 28px;
-  font-weight: 700;
+<style scoped>
+.home {
   color: var(--color-text);
-  a {
-    font-size: 13px;
-    font-weight: 600;
-    opacity: 0.68;
-  }
+  box-sizing: border-box;
+  padding: 50px var(--pt-gap) 108px var(--pt-inset);
 }
-
-footer {
-  display: flex;
-  justify-content: center;
-  margin-top: 48px;
+.welcome {
+  color: var(--pt-muted);
+  font-size: 12px;
+  line-height: 17px;
 }
-
-.for-you-row {
+h1 {
+  margin: 2px 0 16px;
+  font-size: 28px;
+  line-height: 36px;
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-featured.has-continue {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 24px;
-  margin-bottom: 78px;
+  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.85fr);
+  gap: 18px;
+}
+.home-featured.has-continue :deep(.daily-hero) {
+  height: 100%;
+  margin-bottom: 0;
+}
+.fm-card {
+  margin-bottom: 30px;
+  max-width: 600px;
+}
+
+@media (max-width: 1100px) {
+  .home-featured.has-continue {
+    display: block;
+  }
+  .home-featured.has-continue :deep(.daily-hero) {
+    height: 174px;
+    margin-bottom: 18px;
+  }
 }
 </style>

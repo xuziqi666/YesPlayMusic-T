@@ -2,8 +2,8 @@
   <div v-show="show">
     <h1>
       <img
+        v-cached-image:large="$filters.resizeImage(artist.img1v1Url, 512)"
         class="avatar"
-        :src="$filters.resizeImage(artist.img1v1Url, 512)"
         loading="lazy"
       />{{ artist.name }}'s Music Videos
     </h1>
@@ -18,6 +18,7 @@
 
 <script>
 import { artistMv, getArtist } from '@/api/artist';
+import { vCachedImage } from '@/utils/imageCache';
 import NProgress from 'nprogress';
 
 import ButtonTwoTone from '@/components/ButtonTwoTone.vue';
@@ -25,6 +26,7 @@ import MvRow from '@/components/MvRow.vue';
 
 export default {
   name: 'ArtistMV',
+  directives: { cachedImage: vCachedImage },
   components: {
     MvRow,
     ButtonTwoTone,

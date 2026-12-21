@@ -99,6 +99,14 @@ fn shortcut_list(app: &AppHandle) -> Vec<(String, String)> {
 /// 触发快捷键对应的行为
 fn dispatch(app: &AppHandle, id: &str) {
     match id {
+        "play" | "next" | "previous" => {
+            let action = if id == "play" { "toggle" } else { id };
+            crate::dispatch_media_control(app, serde_json::json!({ "action": action }));
+            return;
+        }
+        "increaseVolume" | "decreaseVolume" if crate::native_audio::background_command(id, None) => {
+            return;
+        }
         // 桌面歌词热键不依赖主窗口可见，直接由 Rust 处理
         "toggleOsdLyrics" => {
             crate::osd::toggle(app);

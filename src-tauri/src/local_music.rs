@@ -60,6 +60,11 @@ struct PersistedLocalIndex {
 static LOCAL_TRACKS: LazyLock<Mutex<HashMap<String, LocalTrackEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+#[cfg(test)]
+pub(crate) fn insert_test_track(entry: LocalTrackEntry) {
+    LOCAL_TRACKS.lock().unwrap().insert(entry.id.clone(), entry);
+}
+
 const COVER_CACHE_MAX: usize = 32;
 static COVER_CACHE: LazyLock<Mutex<Vec<(String, Vec<u8>, String)>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
@@ -323,7 +328,7 @@ fn path_id(path: &Path) -> String {
     format!("local:{hash:016x}")
 }
 
-fn entry_to_json(e: &LocalTrackEntry) -> Value {
+pub(crate) fn entry_to_json(e: &LocalTrackEntry) -> Value {
     let pic_url = if e.has_cover {
         format!("/local/cover?id={}", e.id)
     } else {

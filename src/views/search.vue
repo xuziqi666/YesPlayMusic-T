@@ -1,5 +1,11 @@
 <template>
   <div v-show="show" class="search-page">
+    <header class="search-header">
+      <div class="eyebrow">{{ $t('search.searchFor') }}</div>
+      <h1>“{{ keywords }}”</h1>
+      <p v-if="qqTerm !== null">QQ 音乐 · 单曲</p>
+    </header>
+
     <div v-show="artists.length > 0 || albums.length > 0" class="row">
       <div v-show="artists.length > 0" class="artists">
         <div v-show="artists.length > 0" class="section-title"
@@ -36,12 +42,14 @@
     </div>
 
     <div v-show="tracks.length > 0" class="tracks">
-      <div class="section-title"
-        >{{ $t('search.song')
-        }}<router-link :to="`/search/${keywords}/tracks`">{{
-          $t('home.seeMore')
-        }}</router-link></div
-      >
+      <div class="section-title">
+        {{ qqTerm === null ? $t('search.song') : 'QQ 音乐 · 单曲' }}
+        <router-link
+          v-if="qqTerm === null"
+          :to="`/search/${keywords}/tracks`"
+          >{{ $t('home.seeMore') }}</router-link
+        >
+      </div>
       <TrackList :tracks="tracks" type="tracklist" />
     </div>
 
@@ -77,7 +85,10 @@
       <div
         ><svg-icon icon-class="search" />
         {{
-          keywords.length === 0 ? '输入关键字搜索' : $t('search.noResult')
+          errorMessage ||
+          (!keywords || qqTerm === ''
+            ? '输入关键字搜索'
+            : $t('search.noResult'))
         }}</div
       >
     </div>
@@ -88,6 +99,7 @@
 import { mapActions } from 'vuex';
 import { getTrackDetail } from '@/api/track';
 import { search } from '@/api/others';
+import { qqSearchTerm, searchQQTracks } from '@/utils/qqMusic';
 import NProgress from 'nprogress';
 
 import TrackList from '@/components/TrackList.vue';
@@ -101,10 +113,17 @@ export default {
     MvRow,
     CoverRow,
   },
+  beforeRouteUpdate(to, from) {
+    if (to.fullPath === from.fullPath && this.errorMessage) this.getData();
+  },
   data() {
     return {
       show: false,
-      loadedKeywords: '',
+      loaded: false,
+      // App 按 fullPath 缓存各个搜索页，保留本页自己的搜索词。
+      keywords: this.$route.params.keywords ?? '',
+      searchSeq: 0,
+      errorMessage: '',
       tracks: [],
       artists: [],
       albums: [],
@@ -113,8 +132,8 @@ export default {
     };
   },
   computed: {
-    keywords() {
-      return this.$route.params.keywords ?? '';
+    qqTerm() {
+      return qqSearchTerm(this.keywords);
     },
     haveResult() {
       return (
@@ -127,189 +146,211 @@ export default {
       );
     },
   },
-  watch: {
-    keywords: function (newKeywords) {
-      if (
-        !newKeywords ||
-        this.$route.name !== 'search' ||
-        newKeywords === this.loadedKeywords
-      ) {
-        return;
-      }
-      this.getData();
-    },
-  },
-  created() {
-    this.getData();
-  },
   activated() {
+    if (!this.loaded) this.getData();
     this.$nextTick(() => {
       this.$root?.$refs?.scrollbar?.restorePosition();
     });
   },
   deactivated() {
-    if (this._progressTimer) {
-      clearTimeout(this._progressTimer);
-      this._progressTimer = null;
-    }
-  },
-  beforeUnmount() {
-    if (this._progressTimer) {
-      clearTimeout(this._progressTimer);
-      this._progressTimer = null;
-    }
+    this.searchSeq++;
+    clearTimeout(this._progressTimer);
+    if (!this.loaded) NProgress.done();
   },
   methods: {
     ...mapActions(['showToast']),
-    search(type = 'all') {
-      let showToast = this.showToast;
-      const typeTable = {
-        all: 1018,
-        musicVideos: 1004,
-        tracks: 1,
-        albums: 10,
-        artists: 100,
-        playlists: 1000,
-      };
-      return search({
-        keywords: this.keywords,
-        type: typeTable[type],
-        limit: 16,
-      })
-        .then(result => {
-          return { result: result.result, type };
-        })
-        .catch(err => {
-          showToast(err.response.data.msg || err.response.data.message);
-        });
-    },
-    getData() {
-      this.loadedKeywords = this.keywords;
+    async getData() {
+      const seq = ++this.searchSeq;
+      this.loaded = false;
       if (this._progressTimer) clearTimeout(this._progressTimer);
       this._progressTimer = setTimeout(() => {
         this._progressTimer = null;
         if (!this.show) NProgress.start();
       }, 1000);
       this.show = false;
-
-      const requestAll = requests => {
-        const keywords = this.keywords;
-        Promise.all(requests).then(results => {
-          if (keywords != this.keywords) return;
-          results.map(result => {
-            const searchType = result.type;
-            if (result.result === undefined) return;
-            result = result.result;
-            switch (searchType) {
-              case 'all':
-                this.result = result;
-                break;
-              case 'musicVideos':
-                this.musicVideos = result.mvs ?? [];
-                break;
-              case 'artists':
-                this.artists = result.artists ?? [];
-                break;
-              case 'albums':
-                this.albums = result.albums ?? [];
-                break;
-              case 'tracks':
-                this.tracks = result.songs ?? [];
-                this.getTracksDetail();
-                break;
-              case 'playlists':
-                this.playlists = result.playlists ?? [];
-                break;
+      this.errorMessage = '';
+      this.artists = [];
+      this.albums = [];
+      this.playlists = [];
+      this.musicVideos = [];
+      this.tracks = [];
+      try {
+        if (!this.keywords || this.qqTerm === '') return;
+        if (this.qqTerm !== null) {
+          const tracks = await searchQQTracks(this.qqTerm);
+          if (seq === this.searchSeq) this.tracks = tracks;
+          return;
+        }
+        const types = [
+          ['tracks', 1, 'songs'],
+          ['artists', 100, 'artists'],
+          ['albums', 10, 'albums'],
+          ['musicVideos', 1004, 'mvs'],
+          ['playlists', 1000, 'playlists'],
+        ];
+        const results = await Promise.allSettled(
+          types.map(async ([section, type, key]) => {
+            const { result } = await search({
+              keywords: this.keywords,
+              type,
+              limit: 16,
+            });
+            if (seq !== this.searchSeq || !result?.[key]?.length) return;
+            this[section] = result[key];
+            this.show = true;
+            if (section === 'tracks') {
+              const ids = this.tracks.map(track => track.id);
+              const details = await getTrackDetail(ids.join(','));
+              if (seq === this.searchSeq && details?.songs?.length)
+                this.tracks = details.songs;
             }
-          });
-          if (this._progressTimer) {
-            clearTimeout(this._progressTimer);
-            this._progressTimer = null;
-          }
+          })
+        );
+        const failure = results.find(result => result.status === 'rejected');
+        if (failure) throw failure.reason;
+      } catch (error) {
+        if (seq === this.searchSeq) {
+          const data = error?.response?.data;
+          this.errorMessage =
+            data?.msg ||
+            data?.message ||
+            (this.qqTerm !== null && error?.message) ||
+            '搜索失败，请稍后重试';
+          this.showToast(this.errorMessage);
+        }
+      } finally {
+        if (seq === this.searchSeq) {
+          clearTimeout(this._progressTimer);
+          this._progressTimer = null;
           NProgress.done();
+          this.loaded = !this.errorMessage;
           this.show = true;
-        });
-      };
-
-      const requests = [
-        this.search('artists'),
-        this.search('albums'),
-        this.search('tracks'),
-      ];
-      const requests2 = [this.search('musicVideos'), this.search('playlists')];
-
-      requestAll(requests);
-      requestAll(requests2);
-    },
-    getTracksDetail() {
-      const trackIDs = this.tracks.map(t => t.id);
-      if (trackIDs.length === 0) return;
-      getTrackDetail(trackIDs.join(',')).then(result => {
-        this.tracks = result.songs;
-      });
+        }
+      }
     },
   },
 };
 </script>
 
-<style lang="scss" scoped>
-.section-title {
-  font-weight: 600;
-  font-size: 22px;
-  opacity: 0.88;
-  color: var(--color-text);
-  margin-bottom: 16px;
+<style lang="scss">
+html[data-mobile='false'] .search-page {
+  padding-bottom: 110px;
 
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  a {
-    font-size: 13px;
-    font-weight: 600;
-    opacity: 0.68;
+  .search-header {
+    padding: 4px 0 22px;
+    border-bottom: 1px solid var(--pt-edge, rgb(128 128 128 / 14%));
+
+    .eyebrow {
+      color: var(--color-primary);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      margin: 5px 0 4px;
+      color: var(--color-text);
+      font-size: 31px;
+      line-height: 38px;
+      letter-spacing: -0.03em;
+    }
+
+    p {
+      margin: 0;
+      color: var(--pt-muted, var(--color-secondary));
+      font-size: 12px;
+    }
   }
-}
 
-.row {
-  display: flex;
-  flex-wrap: wrap;
-  margin-top: 32px;
-
-  .artists {
-    flex: 1;
-    margin-right: 8rem;
-  }
-  .albums {
-    flex: 1;
-  }
-}
-
-.tracks,
-.music-videos,
-.playlists {
-  margin-top: 46px;
-}
-
-.no-results {
-  position: absolute;
-  top: 64px;
-  right: 0;
-  left: 0;
-  bottom: 56px;
-  font-size: 24px;
-  color: var(--color-text);
-  opacity: 0.38;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  div {
+  .section-title {
     display: flex;
     align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding-bottom: 10px;
+    margin-bottom: 16px;
+    border-bottom: 1px solid var(--pt-edge, rgb(128 128 128 / 12%));
+    color: var(--color-text);
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+
+    a {
+      flex: none;
+      color: var(--color-primary);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0;
+      opacity: 0.9;
+
+      &:hover {
+        opacity: 0.72;
+      }
+    }
   }
-  .svg-icon {
-    height: 24px;
-    width: 24px;
-    margin-right: 16px;
+
+  .row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 28px;
+    margin-top: 28px;
+  }
+
+  .artists,
+  .albums {
+    min-width: 0;
+  }
+
+  .tracks,
+  .music-videos,
+  .playlists {
+    margin-top: 38px;
+  }
+
+  .tracks :deep(.track-list) {
+    padding: 8px;
+    border: 1px solid var(--pt-edge, rgb(128 128 128 / 12%));
+    border-radius: 18px;
+    background: color-mix(
+      in srgb,
+      var(--pt-card, var(--color-body-bg)) 72%,
+      transparent
+    );
+  }
+
+  .tracks :deep(.track) {
+    padding: 9px 10px;
+  }
+
+  .no-results {
+    min-height: min(42vh, 360px);
+    margin-top: 24px;
+    border: 1px dashed var(--pt-edge, rgb(128 128 128 / 18%));
+    border-radius: 20px;
+    color: var(--pt-muted, var(--color-secondary));
+    font-size: 15px;
+    opacity: 1;
+  }
+
+  .no-results div {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .no-results .svg-icon {
+    width: 20px;
+    height: 20px;
+    margin: 0;
+    color: var(--color-primary);
+  }
+
+  @media (max-width: 900px) {
+    .row {
+      grid-template-columns: 1fr;
+      gap: 34px;
+    }
   }
 }
 </style>

@@ -1,5 +1,6 @@
 // import store, { state, dispatch, commit } from "@/store";
 import { isAccountLoggedIn, isLooseLoggedIn } from '@/utils/auth';
+import { isNeteaseTrackId } from '@/utils/trackSource';
 import { likeATrack } from '@/api/track';
 import { getPlaylistDetail } from '@/api/playlist';
 import { getTrackDetail } from '@/api/track';
@@ -44,6 +45,7 @@ export default {
     });
   },
   likeATrack({ state, commit, dispatch }, id) {
+    if (!isNeteaseTrackId(id)) return;
     if (!isAccountLoggedIn()) {
       dispatch('showToast', '此操作需要登录网易云账号');
       return;

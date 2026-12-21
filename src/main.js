@@ -1,6 +1,6 @@
 // Tauri 桥接层必须最先执行（在任何模块级 window.require('electron') 之前）
-import '@/utils/tauriBridge';
-import { createApp } from 'vue';
+import { revealAfterPaint } from '@/utils/tauriBridge';
+import { createApp, nextTick } from 'vue';
 import App from './App.vue';
 import router from './router';
 import store from './store';
@@ -38,6 +38,7 @@ window.__YPM_STORE__ = store;
 const app = createApp(App);
 
 registerSvgIcons(app);
+app.config.globalProperties.$appName = import.meta.env.VITE_APP_NAME;
 app.config.globalProperties.$filters = filters;
 app.config.globalProperties.$copyText = async text => {
   const str = String(text ?? '');
@@ -63,3 +64,7 @@ app.use(router);
 app.use(i18n);
 initMobileBridge(store, router);
 app.mount('#app');
+
+if (process.env.IS_TAURI && !process.env.IS_ANDROID) {
+  router.isReady().then(() => nextTick(revealAfterPaint));
+}

@@ -7,21 +7,14 @@
  * 若外部 CDN 不支持 CORS 则返回 null 自动回退 CSS 模糊。
  */
 
-const MAX_CACHE = 8;
-const cache = new Map();
-const inflight = new Map();
+import {
+  loadCanvasImage,
+  peekArtwork,
+  requestArtwork,
+} from '@/utils/imageCache';
 
 function cacheKey(url, size, blur, extraFilter, mode) {
-  return `${url}|${size}|${blur}|${extraFilter || ''}|${mode}`;
-}
-
-function touchCache(key, value) {
-  if (cache.has(key)) cache.delete(key);
-  cache.set(key, value);
-  if (cache.size > MAX_CACHE) {
-    const oldest = cache.keys().next().value;
-    cache.delete(oldest);
-  }
+  return `blur|${url}|${size}|${blur}|${extraFilter || ''}|${mode}`;
 }
 
 export function peekBlurredImage(
@@ -30,38 +23,25 @@ export function peekBlurredImage(
 ) {
   if (!url) return undefined;
   const key = cacheKey(url, size, blur, extraFilter, mode);
-  return cache.has(key) ? cache.get(key) : undefined;
+  return peekArtwork(key);
 }
 
 export function getBlurredImage(
   url,
-  { size = 128, blur = 14, extraFilter = '', mode = 'base' } = {}
+  { size = 128, blur = 14, extraFilter = '', mode = 'base', signal } = {}
 ) {
   if (!url || typeof document === 'undefined') return Promise.resolve(null);
   const key = cacheKey(url, size, blur, extraFilter, mode);
-  if (cache.has(key)) {
-    const hit = cache.get(key);
-    touchCache(key, hit);
-    return Promise.resolve(hit);
-  }
-  if (inflight.has(key)) {
-    return inflight.get(key);
-  }
-
-  const job = new Promise(resolve => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.decoding = 'async';
-
-    const fail = () => {
-      // 不将网络瞬时失败的 null 永久写入缓存，避免断网恢复后一直回退 CSS blur
-      resolve(null);
-    };
-
-    img.onload = () => {
+  return requestArtwork(
+    key,
+    'large',
+    async abort => {
+      const img = await loadCanvasImage(url, abort);
+      if (!img || abort.aborted) return null;
+      const canvas = document.createElement('canvas');
+      let tiny;
       try {
         const useAlpha = mode === 'orb' || mode === 'shadow';
-        const canvas = document.createElement('canvas');
         if (mode === 'wallpaper') {
           const nw = img.naturalWidth || size;
           const nh = img.naturalHeight || size;
@@ -73,10 +53,7 @@ export function getBlurredImage(
           canvas.height = size;
         }
         const ctx = canvas.getContext('2d', { alpha: useAlpha });
-        if (!ctx) {
-          fail();
-          return;
-        }
+        if (!ctx) return null;
         const cw = canvas.width;
         const ch = canvas.height;
         const filterStr = extraFilter
@@ -119,7 +96,7 @@ export function getBlurredImage(
             ctx.drawImage(img, -pad, -pad, cw + pad * 2, ch + pad * 2);
             ctx.filter = 'none';
           } else {
-            const tiny = document.createElement('canvas');
+            tiny = document.createElement('canvas');
             const tinyW = Math.max(8, Math.round(cw / 8));
             const tinyH = Math.max(8, Math.round(ch / 8));
             tiny.width = tinyW;
@@ -159,19 +136,12 @@ export function getBlurredImage(
         const dataUrl = useAlpha
           ? canvas.toDataURL('image/png')
           : canvas.toDataURL('image/jpeg', 0.86);
-        touchCache(key, dataUrl);
-        resolve(dataUrl);
-      } catch (_) {
-        // 跨域画布污染（SecurityError）时返回 null，由调用方平滑回退 CSS blur
-        fail();
+        return { value: dataUrl, bytes: cw * ch * 4 + dataUrl.length * 2 };
+      } finally {
+        canvas.width = canvas.height = 0;
+        if (tiny) tiny.width = tiny.height = 0;
       }
-    };
-    img.onerror = fail;
-    img.src = url;
-  }).finally(() => {
-    inflight.delete(key);
-  });
-
-  inflight.set(key, job);
-  return job;
+    },
+    signal
+  );
 }

@@ -1,10 +1,10 @@
 <template>
   <div v-show="show" class="search">
-    <h1>
-      <span>{{ $t('search.searchFor') }} {{ typeNameTable[type] }}</span> "{{
-        keywords
-      }}"
-    </h1>
+    <header class="search-header">
+      <div class="eyebrow">{{ $t('search.searchFor') }}</div>
+      <h1>“{{ keywords }}”</h1>
+      <div class="type-chip">{{ typeNameTable[type] }}</div>
+    </header>
 
     <div v-if="type === 'artists'">
       <CoverRow type="artist" :items="result" :column-number="6" />
@@ -167,25 +167,59 @@ export default {
 };
 </script>
 
-<style lang="scss" scoped>
-h1 {
-  margin-top: 32px;
-  margin-bottom: 28px;
-  color: var(--color-text);
-  span {
-    opacity: 0.58;
-  }
-}
-.load-more {
-  display: flex;
-  justify-content: center;
-  margin-top: 32px;
-}
+<style lang="scss">
+html[data-mobile='false'] .search {
+  padding-bottom: 110px;
 
-.button.more {
-  .svg-icon {
-    height: 24px;
-    width: 24px;
+  .search-header {
+    display: flex;
+    align-items: flex-end;
+    gap: 14px;
+    padding: 4px 0 22px;
+    margin-bottom: 28px;
+    border-bottom: 1px solid var(--pt-edge, rgb(128 128 128 / 14%));
+
+    .eyebrow {
+      align-self: flex-start;
+      color: var(--color-primary);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      min-width: 0;
+      margin: 0;
+      color: var(--color-text);
+      font-size: 31px;
+      line-height: 38px;
+      letter-spacing: -0.03em;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .type-chip {
+      flex: none;
+      padding: 5px 10px;
+      border-radius: 999px;
+      color: var(--color-primary);
+      background: var(--color-primary-bg-for-transparent);
+      font-size: 11px;
+      font-weight: 700;
+    }
+  }
+
+  .load-more {
+    display: flex;
+    justify-content: center;
+    margin-top: 32px;
+
+    :deep(.button.more) {
+      min-width: 132px;
+      border-radius: 999px;
+    }
   }
 }
 </style>

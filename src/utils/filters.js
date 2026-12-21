@@ -29,7 +29,7 @@ const MONTHS_FULL = [
   'December',
 ];
 
-export function formatTime(Milliseconds, format = 'HH:MM:SS') {
+function formatTime(Milliseconds, format = 'HH:MM:SS') {
   if (!Milliseconds) return '';
 
   const totalSeconds = Math.trunc(Milliseconds / 1000);
@@ -64,7 +64,7 @@ export function formatTime(Milliseconds, format = 'HH:MM:SS') {
   return '';
 }
 
-export function formatDate(timestamp, format = 'MMM D, YYYY') {
+function formatDate(timestamp, format = 'MMM D, YYYY') {
   if (!timestamp) return '';
   const d = new Date(timestamp);
   if (Number.isNaN(d.getTime())) return '';
@@ -82,7 +82,7 @@ export function formatDate(timestamp, format = 'MMM D, YYYY') {
   return `${MONTHS_SHORT[m]} ${day}, ${y}`;
 }
 
-export function formatAlbumType(type, album) {
+function formatAlbumType(type, album) {
   if (!type) return '';
   if (type === 'EP/Single') {
     return album?.size === 1 ? 'Single' : 'EP';
@@ -105,7 +105,7 @@ export function resizeImage(imgUrl, size = 512) {
   return `${httpsImgUrl}?param=${size}y${size}`;
 }
 
-export function formatPlayCount(count) {
+function formatPlayCount(count) {
   if (!count) return '';
   if (locale.locale === 'zh-CN') {
     if (count > 100000000) {

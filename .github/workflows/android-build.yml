@@ -95,7 +95,7 @@ jobs:
 
           mkdir -p android-dist
           ALIGNED_APK="android-dist/aligned.apk"
-          FINAL_APK="android-dist/YesPlayMusic-T_${APP_VERSION}_android-arm64.apk"
+          FINAL_APK="android-dist/Cirrus_${APP_VERSION}_android-arm64.apk"
 
           zipalign -p -f -v 4 "$RAW_APK" "$ALIGNED_APK" >/dev/null
 
@@ -109,9 +109,9 @@ jobs:
           else
             echo "未配置自定义 Keystore Secret，生成标准自签名证书（v1+v2+v3 可直接安装）"
             KS_FILE="android-dist/selfsigned.jks"
-            SIGN_PASS="yesplaymusic-t-android"
+            SIGN_PASS="cirrus-android"
             SIGN_KEY_PASS="$SIGN_PASS"
-            SIGN_ALIAS="ypmt"
+            SIGN_ALIAS="cirrus"
             keytool -genkeypair -v \
               -keystore "$KS_FILE" \
               -storepass "$SIGN_PASS" \
@@ -120,7 +120,7 @@ jobs:
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
-              -dname "CN=YesPlayMusic-T, OU=Mobile, O=YesPlayMusic-T, L=Shanghai, S=Shanghai, C=CN"
+              -dname "CN=Cirrus, OU=Mobile, O=Cirrus, L=Shanghai, S=Shanghai, C=CN"
           fi
 
           apksigner sign \
@@ -140,7 +140,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: YesPlayMusic-T-android-arm64-apk
+          name: Cirrus-android-arm64-apk
           path: android-dist/*.apk
           if-no-files-found: error
 
@@ -156,7 +156,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: YesPlayMusic-T-android-arm64-apk
+          name: Cirrus-android-arm64-apk
           path: apks
 
       - name: 将 Android APK 上传到 GitHub Release

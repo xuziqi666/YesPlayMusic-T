@@ -1,220 +1,83 @@
 <template>
-  <div v-show="show" class="playlist">
-    <div
-      v-if="specialPlaylistInfo === undefined && !isLikeSongsPage"
-      class="playlist-info"
+  <div v-show="show" class="playlist pt-tracks">
+    <TrackHeader
+      v-if="playlist.id"
+      ref="trackHeader"
+      :title="isLikeSongsPage ? $t('library.likedSongs') : playlistDownloadName"
+      :image="playlist.coverImgUrl || tracks[0]?.al?.picUrl"
+      :locked="playlist.privacy === 10"
+      :can-play="tracks.length > 0"
+      :selecting="selectionMode"
+      :query="inputSearchKeyWords"
+      :sort-key="sortKey"
+      :sort-order="sortOrder"
+      @play="playAll"
+      @menu="openMenu"
+      @select="toggleSelectionMode"
+      @sort="toggleSort"
+      @update:query="inputDebounce"
     >
-      <Cover
-        :id="playlist.id"
-        :image-url="$filters.resizeImage(playlist.coverImgUrl, 512)"
-        :show-play-button="true"
-        :always-show-shadow="true"
-        :click-cover-to-play="true"
-        :fixed-size="288"
-        type="playlist"
-        :cover-hover="false"
-        :play-button-size="18"
-        @click.right="openMenu"
-      />
-      <div class="info">
-        <div class="title" @click.right="openMenu"
-          ><span v-if="playlist.privacy === 10" class="lock-icon">
-            <svg-icon icon-class="lock" /></span
-          >{{ playlist.name }}</div
-        >
-        <div class="artist">
-          Playlist by
-          <span
-            v-if="
-              [
-                5277771961, 5277965913, 5277969451, 5277778542, 5278068783,
-              ].includes(playlist.id)
-            "
-            style="font-weight: 600"
-            >Apple Music</span
-          >
-          <a
-            v-else
-            :href="`https://music.163.com/#/user/home?id=${playlist.creator.userId}`"
-            target="blank"
-            >{{ playlist.creator.nickname }}</a
-          >
-        </div>
-        <div class="date-and-count">
-          {{ $t('playlist.updatedAt') }}
-          {{ $filters.formatDate(playlist.updateTime) }} ·
-          {{ playlist.trackCount }}
-          {{ $t('common.songs') }}
-        </div>
-        <div class="description" @click="toggleFullDescription">
-          {{ playlist.description }}
-        </div>
-        <div class="buttons">
-          <ButtonTwoTone icon-class="play" @click="playPlaylistByID()">
-            {{ $t('common.play') }}
-          </ButtonTwoTone>
-          <ButtonTwoTone
-            v-if="playlist.creator.userId !== data.user.userId"
-            :icon-class="playlist.subscribed ? 'heart-solid' : 'heart'"
-            :icon-button="true"
-            :horizontal-padding="0"
-            :color="playlist.subscribed ? 'blue' : 'grey'"
-            :text-color="playlist.subscribed ? '#335eea' : ''"
-            :background-color="
-              playlist.subscribed ? 'var(--color-secondary-bg)' : ''
-            "
-            @click="likePlaylist"
-          >
-          </ButtonTwoTone>
-          <ButtonTwoTone
-            v-if="tracks.length"
-            icon-class="list"
-            :color="selectionMode ? 'blue' : 'grey'"
-            @click="toggleSelectionMode"
-          >
-            {{ selectionMode ? '退出多选' : '多选' }}
-          </ButtonTwoTone>
-          <ButtonTwoTone
-            icon-class="more"
-            :icon-button="true"
-            :horizontal-padding="0"
-            color="grey"
-            @click="openMenu"
-          >
-          </ButtonTwoTone>
-        </div>
-      </div>
-      <div v-if="displaySearchInPlaylist" class="search-box">
-        <div class="container" :class="{ active: inputFocus }">
-          <svg-icon icon-class="search" />
-          <div class="input">
-            <input
-              v-model.trim="inputSearchKeyWords"
-              v-focus
-              :placeholder="inputFocus ? '' : $t('playlist.search')"
-              @input="inputDebounce()"
-              @focus="inputFocus = true"
-              @blur="inputFocus = false"
-            />
-          </div>
-        </div>
-      </div>
-    </div>
-    <div v-if="specialPlaylistInfo !== undefined" class="special-playlist">
-      <div
-        class="title"
-        :class="specialPlaylistInfo.gradient"
-        @click.right="openMenu"
-      >
-        <!-- <img :src="playlist.coverImgUrl | resizeImage" /> -->
-        {{ specialPlaylistInfo.name }}
-      </div>
-      <div class="subtitle"
-        >{{ playlist.englishTitle }} · {{ playlist.updateFrequency }}
-      </div>
-
-      <div class="buttons">
-        <ButtonTwoTone
-          class="play-button"
-          icon-class="play"
-          color="grey"
-          @click="playPlaylistByID()"
-        >
-          {{ $t('common.play') }}
-        </ButtonTwoTone>
-        <ButtonTwoTone
-          v-if="playlist.creator.userId !== data.user.userId"
-          :icon-class="playlist.subscribed ? 'heart-solid' : 'heart'"
-          :icon-button="true"
-          :horizontal-padding="0"
-          :color="playlist.subscribed ? 'blue' : 'grey'"
-          :text-color="playlist.subscribed ? '#335eea' : ''"
-          :background-color="
-            playlist.subscribed ? 'var(--color-secondary-bg)' : ''
+      <template v-if="isLikeSongsPage">{{ data.user?.nickname }} · </template>
+      <template v-else-if="isApplePlaylist">Apple Music · </template>
+      <template v-else-if="playlist.creator?.nickname">
+        <a
+          :href="
+            'https://music.163.com/#/user/home?id=' + playlist.creator.userId
           "
-          @click="likePlaylist"
+          target="_blank"
+          rel="noopener"
+          >{{ playlist.creator.nickname }}</a
         >
-        </ButtonTwoTone>
-        <ButtonTwoTone
-          v-if="tracks.length"
-          icon-class="list"
-          :color="selectionMode ? 'blue' : 'grey'"
-          @click="toggleSelectionMode"
-        >
-          {{ selectionMode ? '退出多选' : '多选' }}
-        </ButtonTwoTone>
-        <ButtonTwoTone
-          icon-class="more"
-          :icon-button="true"
-          :horizontal-padding="0"
-          color="grey"
-          @click="openMenu"
-        >
-        </ButtonTwoTone>
-      </div>
-    </div>
-
-    <div v-if="isLikeSongsPage" class="user-info">
-      <h1>
-        <img
-          class="avatar"
-          :src="$filters.resizeImage(data.user.avatarUrl)"
-          loading="lazy"
-        />
-        {{ data.user.nickname }}{{ $t('library.sLikedSongs') }}
-      </h1>
-    </div>
-
-    <!-- 歌单内快捷过滤与排序工具栏 -->
-    <div v-if="tracks.length > 0" class="playlist-toolbar">
-      <div class="toolbar-search" :class="{ active: inputFocus }">
-        <svg-icon icon-class="search" />
-        <input
-          v-model.trim="inputSearchKeyWords"
-          type="text"
-          placeholder="搜索歌单内歌曲、歌手或专辑..."
-          @input="inputDebounce()"
-          @focus="inputFocus = true"
-          @blur="inputFocus = false"
-        />
+        ·
+      </template>
+      <template v-if="playlist.updateTime"
+        >{{ $t('playlist.updatedAt') }}
+        {{ $filters.formatDate(playlist.updateTime) }} ·
+      </template>
+      {{ playlist.trackCount ?? tracks.length }} {{ $t('common.songs') }}
+      <template v-if="canReorderTracks"> · 可拖拽排序</template>
+      <template v-if="searchKeyWords">
+        · 匹配 {{ filteredTracks.length }} 首</template
+      >
+      <template #description>
         <button
-          v-if="inputSearchKeyWords"
-          class="clear-btn"
-          title="清除筛选"
-          @click="clearToolbarSearch"
+          v-if="playlist.description"
+          class="description"
+          @click="toggleFullDescription"
+          >{{ playlist.description }}</button
         >
-          ✕
-        </button>
-      </div>
-      <div class="toolbar-sort">
-        <span v-if="canReorderTracks" class="reorder-hint">可拖拽排序</span>
-        <span v-if="searchKeyWords" class="match-count">
-          命中 {{ filteredTracks.length }} / {{ tracks.length }} 首
-        </span>
+      </template>
+      <template v-if="!isLikeSongsPage" #controls>
         <button
-          v-if="filteredTracks.length"
-          class="sort-btn"
-          :class="{ active: selectionMode }"
-          @click="toggleSelectionMode"
-        >
-          {{ selectionMode ? '退出多选' : '多选' }}
-        </button>
-        <button
-          v-for="opt in sortOptions"
-          :key="opt.key"
-          class="sort-btn"
-          :class="{ active: sortKey === opt.key }"
-          @click="toggleSort(opt.key)"
-        >
-          {{ opt.label
-          }}<span v-if="sortKey === opt.key && opt.key !== 'default'">{{
-            sortOrder === 'asc' ? ' ↑' : ' ↓'
-          }}</span>
-        </button>
-      </div>
-    </div>
+          v-if="playlist.creator?.userId !== data.user?.userId"
+          class="icon"
+          :class="{ active: playlist.subscribed }"
+          :title="playlist.subscribed ? '取消收藏' : '收藏歌单'"
+          @click="likePlaylist()"
+          ><svg-icon
+            :icon-class="playlist.subscribed ? 'heart-solid' : 'heart'"
+        /></button>
+        <button class="icon" title="更多操作" @click="openMenu"
+          ><svg-icon icon-class="more"
+        /></button>
+      </template>
+    </TrackHeader>
+    <p v-if="!playlist.id" class="empty" role="status">
+      <button v-if="loadFailed" @click="loadData(id)">重新加载歌单</button>
+      <template v-else>正在加载歌单…</template>
+    </p>
+    <p v-else-if="!tracks.length" class="empty" role="status">
+      {{ loadingMore ? '正在加载歌曲…' : '歌单里还没有歌曲' }}
+    </p>
+    <p
+      v-else-if="searchKeyWords && !filteredTracks.length"
+      class="empty"
+      role="status"
+      >未找到匹配的歌曲</p
+    >
 
     <TrackList
+      v-show="filteredTracks.length > 0"
       :id="playlist.id"
       ref="trackList"
       :tracks="filteredTracks"
@@ -249,9 +112,8 @@
       @cancel="exitSelectionMode"
     />
 
-    <div class="load-more">
+    <div v-show="hasMore" class="load-more">
       <ButtonTwoTone
-        v-show="hasMore"
         color="grey"
         :loading="loadingMore"
         @click="loadMore(100)"
@@ -310,27 +172,13 @@
           ? $t('contextMenu.removeFromLibrary')
           : $t('contextMenu.saveToLibrary')
       }}</div>
-      <div class="item" @click="searchInPlaylist()">{{
+      <div v-if="tracks.length" class="item" @click="searchInPlaylist()">{{
         $t('contextMenu.searchInPlaylist')
       }}</div>
-      <div
-        v-if="
-          playlist.creator &&
-          data.user &&
-          playlist.creator.userId === data.user.userId
-        "
-        class="item"
-        @click="editPlaylist"
+      <div v-if="isUserOwnPlaylist" class="item" @click="editPlaylist"
         >编辑歌单信息</div
       >
-      <div
-        v-if="
-          playlist.creator &&
-          data.user &&
-          playlist.creator.userId === data.user.userId
-        "
-        class="item"
-        @click="deletePlaylist"
+      <div v-if="isUserOwnPlaylist" class="item" @click="deletePlaylist"
         >删除歌单</div
       >
     </ContextMenu>
@@ -352,6 +200,8 @@ import {
 } from '@/api/playlist';
 import { getTrackDetail } from '@/api/track';
 import { freezeTracks, trackCollator } from '@/utils/common';
+import { byAppleMusic } from '@/utils/staticData';
+import { filterTracks } from '@/utils/filterTracks';
 import { isAccountLoggedIn } from '@/utils/auth';
 import nativeAlert from '@/utils/nativeAlert';
 import locale from '@/locale';
@@ -365,120 +215,48 @@ import {
   openBatchDownloadModal,
 } from '@/utils/downloadClient';
 import TrackList from '@/components/TrackList.vue';
-import Cover from '@/components/Cover.vue';
+import TrackHeader from '@/components/cirrus/TrackHeader.vue';
 import Modal from '@/components/Modal.vue';
 
 const specialPlaylist = {
-  2829816518: {
-    name: '欧美私人订制',
-    gradient: 'gradient-pink-purple-blue',
-  },
-  2890490211: {
-    name: '助眠鸟鸣声',
-    gradient: 'gradient-green',
-  },
-  5089855855: {
-    name: '夜的胡思乱想',
-    gradient: 'gradient-moonstone-blue',
-  },
-  2888212971: {
-    name: '全球百大DJ',
-    gradient: 'gradient-orange-red',
-  },
-  2829733864: {
-    name: '睡眠伴侣',
-    gradient: 'gradient-midnight-blue',
-  },
-  2829844572: {
-    name: '洗澡时听的歌',
-    gradient: 'gradient-yellow',
-  },
-  2920647537: {
-    name: '还是会想你',
-    gradient: 'gradient-dark-blue-midnight-blue',
-  },
-  2890501416: {
-    name: '助眠白噪声',
-    gradient: 'gradient-sky-blue',
-  },
-  5217150082: {
-    name: '摇滚唱片行',
-    gradient: 'gradient-yellow-red',
-  },
-  2829961453: {
-    name: '古风音乐大赏',
-    gradient: 'gradient-fog',
-  },
-  4923261701: {
-    name: 'Trance',
-    gradient: 'gradient-light-red-light-blue ',
-  },
-  5212729721: {
-    name: '欧美点唱机',
-    gradient: 'gradient-indigo-pink-yellow',
-  },
-  3103434282: {
-    name: '甜蜜少女心',
-    gradient: 'gradient-pink',
-  },
-  2829896389: {
-    name: '日系私人订制',
-    gradient: 'gradient-yellow-pink',
-  },
-  2829779628: {
-    name: '运动随身听',
-    gradient: 'gradient-orange-red',
-  },
-  2860654884: {
-    name: '独立女声精选',
-    gradient: 'gradient-sharp-blue',
-  },
-  898150: {
-    name: '浪漫婚礼专用',
-    gradient: 'gradient-pink',
-  },
-  2638104052: {
-    name: '牛奶泡泡浴',
-    gradient: 'gradient-fog',
-  },
-  5317236517: {
-    name: '后朋克精选',
-    gradient: 'gradient-pink-purple-blue',
-  },
-  2821115454: {
-    name: '一周原创发现',
-    gradient: 'gradient-blue-purple',
-  },
-  2829883282: {
-    name: '华语私人雷达',
-    gradient: 'gradient-yellow-red',
-  },
-  3136952023: {
-    name: '私人雷达',
-    gradient: 'gradient-radar',
-  },
+  2829816518: '欧美私人订制',
+  2890490211: '助眠鸟鸣声',
+  5089855855: '夜的胡思乱想',
+  2888212971: '全球百大DJ',
+  2829733864: '睡眠伴侣',
+  2829844572: '洗澡时听的歌',
+  2920647537: '还是会想你',
+  2890501416: '助眠白噪声',
+  5217150082: '摇滚唱片行',
+  2829961453: '古风音乐大赏',
+  4923261701: 'Trance',
+  5212729721: '欧美点唱机',
+  3103434282: '甜蜜少女心',
+  2829896389: '日系私人订制',
+  2829779628: '运动随身听',
+  2860654884: '独立女声精选',
+  898150: '浪漫婚礼专用',
+  2638104052: '牛奶泡泡浴',
+  5317236517: '后朋克精选',
+  2821115454: '一周原创发现',
+  2829883282: '华语私人雷达',
+  3136952023: '私人雷达',
 };
 
 export default {
   name: 'Playlist',
   components: {
-    Cover,
+    TrackHeader,
     ButtonTwoTone,
     TrackList,
     Modal,
     ContextMenu,
     MultiSelectBar,
   },
-  directives: {
-    focus: {
-      mounted: function (el) {
-        el.focus();
-      },
-    },
-  },
   data() {
     return {
       show: false,
+      loadFailed: false,
       playlist: {
         id: 0,
         coverImgUrl: '',
@@ -498,12 +276,9 @@ export default {
       loadingMore: false,
       hasMore: false,
       lastLoadedTrackIndex: 9,
-      displaySearchInPlaylist: false, // 是否显示搜索框
       searchKeyWords: '', // 搜索使用的关键字
       inputSearchKeyWords: '', // 搜索框中正在输入的关键字
-      inputFocus: false,
       debounceTimeout: null,
-      searchInputWidth: '0px', // 搜索框宽度
       sortKey: 'default', // default | name | artist | duration
       sortOrder: 'asc',
       selectionMode: false,
@@ -523,22 +298,14 @@ export default {
     playlistDownloadName() {
       if (this.isLikeSongsPage) return '我喜欢的音乐';
       return (
-        this.specialPlaylistInfo?.name || this.playlist?.name || '歌单下载'
+        specialPlaylist[this.playlist.id] || this.playlist?.name || '歌单下载'
       );
-    },
-    sortOptions() {
-      return [
-        { key: 'default', label: '默认' },
-        { key: 'name', label: '歌名' },
-        { key: 'artist', label: '歌手' },
-        { key: 'duration', label: '时长' },
-      ];
     },
     isLikeSongsPage() {
       return this.$route.name === 'likedSongs';
     },
-    specialPlaylistInfo() {
-      return specialPlaylist[this.playlist.id];
+    isApplePlaylist() {
+      return byAppleMusic.some(list => list.id === this.playlist.id);
     },
     isUserOwnPlaylist() {
       const uid = this.data?.user?.userId;
@@ -567,20 +334,7 @@ export default {
       );
     },
     filteredTracks() {
-      const kw = (this.searchKeyWords || '').toLowerCase();
-      let list = kw
-        ? this.tracks.filter(
-            track =>
-              (track?.name && track.name.toLowerCase().includes(kw)) ||
-              (track?.al?.name && track.al.name.toLowerCase().includes(kw)) ||
-              (Array.isArray(track?.ar) &&
-                track.ar.find(
-                  artist =>
-                    artist?.name && artist.name.toLowerCase().includes(kw)
-                ))
-          )
-        : this.tracks;
-
+      let list = filterTracks(this.tracks, this.searchKeyWords);
       if (this.sortKey !== 'default') {
         const dir = this.sortOrder === 'asc' ? 1 : -1;
         list = list.slice().sort((a, b) => {
@@ -663,19 +417,20 @@ export default {
   },
   methods: {
     ...mapActions(['showToast']),
-    playPlaylistByID(trackID = 'first') {
-      let trackIDs = this.playlist.trackIds.map(t => t.id);
-      this.$store.state.player.replacePlaylist(
-        trackIDs,
+    playAll(shuffle) {
+      const songs =
+        this.searchKeyWords || this.sortKey !== 'default'
+          ? this.filteredTracks
+          : this.playlist.trackIds;
+      const ids = songs.map(track => track.id);
+      if (!ids.length) return;
+      this.player.shuffle = shuffle;
+      this.player.replacePlaylist(
+        ids,
         this.playlist.id,
         'playlist',
-        trackID
+        shuffle ? 'first' : ids[0]
       );
-    },
-    clearToolbarSearch() {
-      clearTimeout(this.debounceTimeout);
-      this.inputSearchKeyWords = '';
-      this.searchKeyWords = '';
     },
     toggleSort(key) {
       if (this.sortKey === key && key !== 'default') {
@@ -708,6 +463,7 @@ export default {
     },
     loadData(id, next = undefined) {
       this.exitSelectionMode();
+      this.loadFailed = false;
       this.id = id;
       this.loadedMutationRev = getPlaylistMutationRev(id);
       if (this.isLikeSongsPage) {
@@ -759,6 +515,7 @@ export default {
         .catch(err => {
           NProgress.done();
           this.show = true;
+          this.loadFailed = true;
           console.error('[playlist] loadData failed', err);
           const msg =
             err?.response?.data?.msg ||
@@ -1036,14 +793,8 @@ export default {
       }
     },
     searchInPlaylist() {
-      this.displaySearchInPlaylist =
-        !this.displaySearchInPlaylist || this.isLikeSongsPage;
-      if (this.displaySearchInPlaylist == false) {
-        this.clearToolbarSearch();
-      } else {
-        this.searchInputWidth = '172px';
-        this.loadMore(500);
-      }
+      this.$refs.trackHeader?.focusSearch();
+      if (this.hasMore && !this.loadingMore) this.loadMore(500);
     },
     removeTrack(trackID) {
       if (!isAccountLoggedIn()) {
@@ -1053,10 +804,11 @@ export default {
       this.tracks = Object.freeze(this.tracks.filter(t => t.id !== trackID));
       this.loadedMutationRev = getPlaylistMutationRev(this.playlist.id);
     },
-    inputDebounce() {
+    inputDebounce(value) {
+      this.inputSearchKeyWords = value;
       if (this.debounceTimeout) clearTimeout(this.debounceTimeout);
       this.debounceTimeout = setTimeout(() => {
-        this.searchKeyWords = this.inputSearchKeyWords;
+        this.searchKeyWords = this.inputSearchKeyWords.trim();
       }, 160);
     },
     toggleFullDescription() {
@@ -1072,498 +824,25 @@ export default {
 </script>
 
 <style lang="scss" scoped>
-.playlist {
-  margin-top: 32px;
+@use '@/components/cirrus/trackTable';
+
+.empty button {
+  color: var(--color-primary);
 }
 
-.playlist-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-bottom: 16px;
-
-  .toolbar-search {
-    display: flex;
-    align-items: center;
-    height: 34px;
-    width: 280px;
-    max-width: 100%;
-    padding: 0 10px;
-    border-radius: 8px;
-    background: var(--color-secondary-bg-for-transparent);
-    transition: background 0.15s;
-
-    &.active {
-      background: var(--color-primary-bg-for-transparent);
-      .svg-icon {
-        color: var(--color-primary);
-        opacity: 1;
-      }
-    }
-    .svg-icon {
-      width: 15px;
-      height: 15px;
-      color: var(--color-text);
-      opacity: 0.45;
-      margin-right: 8px;
-      flex-shrink: 0;
-    }
-    input {
-      flex: 1;
-      min-width: 0;
-      border: none;
-      background: transparent;
-      color: var(--color-text);
-      font-size: 14px;
-      font-weight: 500;
-    }
-    .clear-btn {
-      font-size: 12px;
-      color: var(--color-text);
-      opacity: 0.5;
-      padding: 2px 4px;
-      &:hover {
-        opacity: 1;
-      }
-    }
-  }
-
-  .toolbar-sort {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-
-    .reorder-hint {
-      font-size: 12px;
-      padding: 4px 10px;
-      border-radius: 999px;
-      background: var(--color-secondary-bg-for-transparent);
-      color: var(--color-text);
-      opacity: 0.72;
-    }
-
-    .match-count {
-      font-size: 12px;
-      color: var(--color-secondary);
-      margin-right: 6px;
-    }
-    .sort-btn {
-      font-size: 13px;
-      font-weight: 600;
-      padding: 5px 10px;
-      border-radius: 7px;
-      color: var(--color-text);
-      opacity: 0.68;
-      background: var(--color-secondary-bg-for-transparent);
-      transition:
-        opacity 0.15s ease,
-        background-color 0.15s ease,
-        color 0.15s ease;
-
-      &:hover {
-        opacity: 1;
-      }
-      &.active {
-        opacity: 1;
-        background: var(--color-primary-bg-for-transparent);
-        color: var(--color-primary);
-      }
-    }
-  }
-}
-.playlist-info {
-  display: flex;
-  margin-bottom: 72px;
-  position: relative;
-  .info {
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    flex: 1;
-    margin-left: 56px;
-    .title {
-      font-size: 36px;
-      font-weight: 700;
-      color: var(--color-text);
-
-      .lock-icon {
-        opacity: 0.28;
-        color: var(--color-text);
-        margin-right: 8px;
-        .svg-icon {
-          height: 26px;
-          width: 26px;
-        }
-      }
-    }
-    .artist {
-      font-size: 18px;
-      opacity: 0.88;
-      color: var(--color-text);
-      margin-top: 24px;
-    }
-    .date-and-count {
-      font-size: 14px;
-      opacity: 0.68;
-      color: var(--color-text);
-      margin-top: 2px;
-    }
-    .description {
-      font-size: 14px;
-      opacity: 0.68;
-      color: var(--color-text);
-      margin-top: 24px;
-      display: -webkit-box;
-      -webkit-box-orient: vertical;
-      -webkit-line-clamp: 3;
-      overflow: hidden;
-      cursor: pointer;
-      &:hover {
-        transition: opacity 0.3s;
-        opacity: 0.88;
-      }
-    }
-    .buttons {
-      margin-top: 32px;
-      display: flex;
-      button {
-        margin-right: 16px;
-      }
-    }
-  }
-}
-
-.special-playlist {
-  margin-top: 192px;
-  margin-bottom: 128px;
-  border-radius: 1.25em;
-  text-align: center;
-
-  @keyframes letterSpacing4 {
-    from {
-      letter-spacing: 0px;
-    }
-
-    to {
-      letter-spacing: 4px;
-    }
-  }
-
-  @keyframes letterSpacing1 {
-    from {
-      letter-spacing: 0px;
-    }
-
-    to {
-      letter-spacing: 1px;
-    }
-  }
-
-  .title {
-    font-size: 84px;
-    line-height: 1.05;
-    font-weight: 700;
-    text-transform: uppercase;
-
-    letter-spacing: 4px;
-    animation-duration: 0.8s;
-    animation-name: letterSpacing4;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-    // background-image: linear-gradient(
-    //   225deg,
-    //   var(--color-primary),
-    //   var(--color-primary)
-    // );
-
-    img {
-      height: 78px;
-      border-radius: 0.125em;
-      margin-right: 24px;
-    }
-  }
-  .subtitle {
-    font-size: 18px;
-    letter-spacing: 1px;
-    margin: 28px 0 54px 0;
-    animation-duration: 0.8s;
-    animation-name: letterSpacing1;
-    text-transform: uppercase;
+.description {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--pt-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  &:hover {
     color: var(--color-text);
-  }
-  .buttons {
-    margin-top: 32px;
-    display: flex;
-    justify-content: center;
-    button {
-      margin-right: 16px;
-    }
-  }
-}
-
-.gradient-test {
-  background-image: linear-gradient(to left, #92fe9d 0%, #00c9ff 100%);
-}
-
-[data-theme='dark'] {
-  .gradient-radar {
-    background-image: linear-gradient(to left, #92fe9d 0%, #00c9ff 100%);
-  }
-}
-
-.gradient-radar {
-  background-image: linear-gradient(to left, #0ba360 0%, #3cba92 100%);
-}
-
-.gradient-blue-purple {
-  background-image: linear-gradient(
-    45deg,
-    #89c4f5 0%,
-    #6284ff 42%,
-    #ff0000 100%
-  );
-}
-
-.gradient-sharp-blue {
-  background-image: linear-gradient(45deg, #00c6fb 0%, #005bea 100%);
-}
-
-.gradient-yellow-pink {
-  background-image: linear-gradient(45deg, #f6d365 0%, #fda085 100%);
-}
-
-.gradient-pink {
-  background-image: linear-gradient(45deg, #ee9ca7 0%, #ffdde1 100%);
-}
-
-.gradient-indigo-pink-yellow {
-  background-image: linear-gradient(
-    43deg,
-    #4158d0 0%,
-    #c850c0 46%,
-    #ffcc70 100%
-  );
-}
-
-.gradient-light-red-light-blue {
-  background-image: linear-gradient(
-    225deg,
-    hsl(190, 30%, 50%) 0%,
-    #081abb 38%,
-    #ec3841 58%,
-    hsl(13, 99%, 49%) 100%
-  );
-}
-
-.gradient-fog {
-  background:
-    linear-gradient(-180deg, #bcc5ce 0%, #929ead 98%),
-    radial-gradient(
-      at top left,
-      rgba(255, 255, 255, 0.3) 0%,
-      rgba(0, 0, 0, 0.3) 100%
-    );
-  background-blend-mode: screen;
-}
-
-.gradient-red {
-  background-image: linear-gradient(213deg, #ff0844 0%, #ffb199 100%);
-}
-
-.gradient-sky-blue {
-  background-image: linear-gradient(147deg, #48c6ef 0%, #6f86d6 100%);
-}
-
-.gradient-dark-blue-midnight-blue {
-  background-image: linear-gradient(213deg, #09203f 0%, #537895 100%);
-}
-
-.gradient-yellow-red {
-  background: linear-gradient(147deg, #fec867 0%, #f72c61 100%);
-}
-
-.gradient-yellow {
-  background: linear-gradient(147deg, #fceb02 0%, #fec401 100%);
-}
-
-.gradient-midnight-blue {
-  background-image: linear-gradient(-20deg, #2b5876 0%, #4e4376 100%);
-}
-
-.gradient-orange-red {
-  background-image: linear-gradient(147deg, #ffe53b 0%, #ff2525 74%);
-}
-
-.gradient-moonstone-blue {
-  background-image: linear-gradient(
-    147deg,
-    hsl(200, 34%, 8%) 0%,
-    hsl(204, 35%, 38%) 50%,
-    hsl(200, 34%, 18%) 100%
-  );
-}
-
-.gradient-pink-purple-blue {
-  background-image: linear-gradient(
-    to right,
-    #ff3cac 0%,
-    #784ba0 50%,
-    #2b86c5 100%
-  ) !important;
-}
-
-.gradient-green {
-  background-image: linear-gradient(
-    90deg,
-    #c6f6d5,
-    #68d391,
-    #38b2ac
-  ) !important;
-}
-
-.user-info {
-  h1 {
-    font-size: 42px;
-    position: relative;
-    color: var(--color-text);
-    .avatar {
-      height: 44px;
-      margin-right: 12px;
-      vertical-align: -7px;
-      border-radius: 50%;
-      border: rgba(0, 0, 0, 0.2);
-    }
-  }
-}
-
-.search-box {
-  display: flex;
-  position: absolute;
-  right: 20px;
-  bottom: -55px;
-  justify-content: flex-end;
-  -webkit-app-region: no-drag;
-
-  .container {
-    display: flex;
-    align-items: center;
-    height: 32px;
-    background: var(--color-secondary-bg-for-transparent);
-    border-radius: 8px;
-    width: 200px;
-  }
-
-  .svg-icon {
-    height: 15px;
-    width: 15px;
-    color: var(--color-text);
-    opacity: 0.28;
-    margin: {
-      left: 8px;
-      right: 4px;
-    }
-  }
-
-  input {
-    font-size: 16px;
-    border: none;
-    background: transparent;
-    width: 96%;
-    font-weight: 600;
-    margin-top: -1px;
-    color: var(--color-text);
-  }
-
-  .active {
-    background: var(--color-primary-bg-for-transparent);
-    input,
-    .svg-icon {
-      opacity: 1;
-      color: var(--color-primary);
-    }
-  }
-}
-
-[data-theme='dark'] {
-  .search-box {
-    .active {
-      input,
-      .svg-icon {
-        color: var(--color-text);
-      }
-    }
-  }
-}
-
-.search-box-likepage {
-  display: flex;
-  position: absolute;
-  right: 12vw;
-  top: 95px;
-  justify-content: flex-end;
-  -webkit-app-region: no-drag;
-
-  .input {
-    transition:
-      width 0.28s ease,
-      opacity 0.2s ease;
-  }
-
-  .container {
-    display: flex;
-    align-items: center;
-    height: 32px;
-    background: var(--color-secondary-bg-for-transparent);
-    border-radius: 8px;
-  }
-
-  .svg-icon {
-    height: 15px;
-    width: 15px;
-    color: var(--color-text);
-    opacity: 0.28;
-    margin: {
-      left: 8px;
-      right: 8px;
-    }
-  }
-
-  input {
-    font-size: 16px;
-    border: none;
-    background: transparent;
-    width: 96%;
-    font-weight: 600;
-    margin-top: -1px;
-    color: var(--color-text);
-  }
-
-  .active {
-    background: var(--color-primary-bg-for-transparent);
-    input,
-    .svg-icon {
-      opacity: 1;
-      color: var(--color-primary);
-    }
-  }
-}
-
-[data-theme='dark'] {
-  .search-box-likepage {
-    .active {
-      input,
-      .svg-icon {
-        color: var(--color-text);
-      }
-    }
-  }
-}
-
-@media (max-width: 1336px) {
-  .search-box-likepage {
-    right: 8vw;
   }
 }
 
@@ -1616,6 +895,92 @@ export default {
   &:disabled {
     opacity: 0.45;
     cursor: not-allowed;
+  }
+}
+
+html[data-mobile='false'] .playlist.pt-tracks {
+  --list-inset: clamp(6px, 1vw, 12px);
+  --divider: color-mix(in srgb, var(--color-text) 8%, transparent);
+
+  border: 1px solid var(--pt-edge);
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--pt-card) 80%, transparent);
+
+  :deep(.track-header) {
+    padding: 22px calc(var(--list-inset) + 12px);
+    margin-bottom: 0;
+    border-radius: inherit;
+    background: radial-gradient(
+      ellipse 52% 130% at 0 0,
+      color-mix(in srgb, var(--color-primary) 9%, transparent),
+      transparent
+    );
+
+    .artwork {
+      width: clamp(128px, 20cqi, 184px);
+      box-shadow: 0 8px 24px rgb(0 0 0 / 16%);
+    }
+
+    .details {
+      justify-content: center;
+      gap: 10px;
+    }
+
+    .category {
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: var(--color-primary);
+      letter-spacing: 0.04em;
+    }
+
+    .actions {
+      margin-top: 6px;
+    }
+
+    .filter {
+      min-width: 0;
+    }
+  }
+
+  .description {
+    line-height: 18px;
+  }
+
+  :deep(.columns) {
+    padding-inline: calc(var(--list-inset) + 12px);
+    height: 38px;
+    border-block: 1px solid var(--divider);
+    font-weight: 600;
+
+    .name {
+      grid-column: 3;
+    }
+  }
+
+  .track-list {
+    padding: 4px var(--list-inset) 12px;
+  }
+
+  :deep(.track.playlist:not(.playing) .sub-title) {
+    color: var(--pt-muted);
+    opacity: 1;
+  }
+
+  .empty {
+    margin: 0;
+    padding: 54px 20px;
+  }
+
+  .empty button {
+    padding: 8px 18px;
+    border-radius: 18px;
+    background: var(--color-primary-bg-for-transparent);
+    font-weight: 600;
+  }
+
+  .load-more {
+    margin: 0 0 20px;
   }
 }
 </style>

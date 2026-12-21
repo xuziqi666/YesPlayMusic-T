@@ -13,7 +13,7 @@ mod win {
 
     use serde_json::{json, Value};
     use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig};
-    use tauri::{AppHandle, Emitter, Manager};
+    use tauri::{AppHandle, Manager};
 
     struct SmtcState {
         controls: MediaControls,
@@ -29,11 +29,7 @@ mod win {
     static SMTC: Mutex<Option<SmtcState>> = Mutex::new(None);
 
     fn emit_media_control(app: &AppHandle, payload: Value) {
-        crate::dispatch_after_resume(app, move |app| {
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.emit("media-control", json!([payload]));
-            }
-        });
+        crate::dispatch_media_control(app, payload);
     }
 
     pub fn init(app: &AppHandle) {
@@ -44,8 +40,8 @@ mod win {
             return;
         };
         let config = PlatformConfig {
-            dbus_name: "yesplaymusic_t",
-            display_name: "YesPlayMusic-T",
+            dbus_name: "cirrus",
+            display_name: crate::APP_NAME,
             hwnd: Some(hwnd.0 as *mut std::ffi::c_void),
         };
         let mut controls = match MediaControls::new(config) {

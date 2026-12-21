@@ -1,25 +1,6 @@
 import request from '@/utils/request';
 
 /**
- * 歌曲评论（旧版接口）
- * @param {number} id - 音乐 id
- * @param {number} limit - 取出评论数量, 默认为 20
- * @param {number} offset - 偏移数量, 用于分页
- */
-export function getMusicComments(id, limit = 20, offset = 0) {
-  return request({
-    url: '/comment/music',
-    method: 'get',
-    params: {
-      id,
-      limit,
-      offset,
-      timestamp: new Date().getTime(),
-    },
-  });
-}
-
-/**
  * 歌曲评论（新版接口，带 replyCount/liked 等字段，官方客户端同款）
  * @param {Object} params
  * @param {number} params.id - 音乐 id

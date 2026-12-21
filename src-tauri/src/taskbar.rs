@@ -6,7 +6,7 @@
 //!   Explorer 重启都会重建任务栏按钮并重发该消息，必须每次重新
 //!   ThumbBarAddButtons——旧实现只挂一次，回一趟托盘按钮就永久消失；
 //! - 按钮点击以 WM_COMMAND + THBN_CLICKED 到达，主线程 eval 直调
-//!   `window.yesplaymusic.player`，避免 emit 事件链路丢消息；
+//!   `window.cirrus.player`，避免 emit 事件链路丢消息；
 //! - 封面缩略图：DWM iconic bitmap——有封面时开启
 //!   DWMWA_FORCE_ICONIC_REPRESENTATION / DWMWA_HAS_ICONIC_BITMAP，
 //!   响应 WM_DWMSENDICONICTHUMBNAIL 提交任务栏卡片专辑封面；
@@ -238,14 +238,7 @@ mod win {
             "next" => "next",
             _ => return,
         };
-        crate::dispatch_after_resume(app, move |app| {
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.emit(
-                    "media-control",
-                    serde_json::json!([{ "action": cmd }]),
-                );
-            }
-        });
+        crate::dispatch_media_control(app, serde_json::json!({ "action": cmd }));
     }
 
     /// 显示主窗口并打开播放/歌词页（点击缩略图封面时）
@@ -838,10 +831,11 @@ mod win {
                             .join(" / ")
                     })
                     .unwrap_or_default();
+                let app_name = crate::APP_NAME;
                 let title = match name {
-                    None => "YesPlayMusic-T".to_string(),
-                    Some(name) if artists.is_empty() => format!("{name} - YesPlayMusic-T"),
-                    Some(name) => format!("{name} - {artists} - YesPlayMusic-T"),
+                    None => app_name.to_string(),
+                    Some(name) if artists.is_empty() => format!("{name} - {app_name}"),
+                    Some(name) => format!("{name} - {artists} - {app_name}"),
                 };
                 if st.last_title != title {
                     st.last_title = title.clone();

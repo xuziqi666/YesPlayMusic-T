@@ -13,7 +13,7 @@ export function hasListSource() {
 }
 
 export function goToListSource() {
-  router.push({ path: getListSourcePath() });
+  router.push(getListSourcePath());
 }
 
 export function getListSourcePath() {
@@ -23,7 +23,9 @@ export function getListSourcePath() {
   } else if (player.playlistSource.type === 'url') {
     return player.playlistSource.id;
   } else if (player.playlistSource.type === 'cloudDisk') {
-    return '/library';
+    return '/library?tab=cloudDisk';
+  } else if (player.playlistSource.type === 'local') {
+    return router.hasRoute('local') ? '/local' : '/library';
   } else {
     return `/${player.playlistSource.type}/${player.playlistSource.id}`;
   }

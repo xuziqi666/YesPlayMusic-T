@@ -1,14 +1,19 @@
 <template>
   <div class="track-list">
     <ContextMenu ref="menu">
-      <div v-show="type !== 'cloudDisk'" class="item-info">
+      <div v-if="type !== 'cloudDisk'" class="item-info">
         <img
-          :src="$filters.resizeImage(rightClickedTrackComputed.al.picUrl, 224)"
+          v-if="menuCover"
+          v-cached-image:medium="menuCover"
           loading="lazy"
+          alt=""
         />
         <div class="info">
-          <div class="title">{{ rightClickedTrackComputed.name }}</div>
-          <div class="subtitle">{{ rightClickedTrackComputed.ar[0].name }}</div>
+          <div class="title">{{ rightClickedTrack.name }}</div>
+          <div class="subtitle">{{
+            rightClickedTrack.ar?.[0]?.name ||
+            rightClickedTrack.artists?.[0]?.name
+          }}</div>
         </div>
       </div>
       <hr v-show="type !== 'cloudDisk'" />
@@ -22,45 +27,43 @@
         @click="removeTrackFromQueue"
         >从队列删除</div
       >
-      <hr v-show="type !== 'cloudDisk'" />
+      <template v-if="showOnlineActions">
+        <hr />
+        <div class="item" @click="like">
+          {{
+            isRightClickedTrackLiked
+              ? $t('contextMenu.removeFromMyLikedSongs')
+              : $t('contextMenu.saveToMyLikedSongs')
+          }}
+        </div>
+        <div
+          v-if="extraContextMenuItem.includes('removeTrackFromPlaylist')"
+          class="item"
+          @click="removeTrackFromPlaylist"
+          >从歌单中删除</div
+        >
+        <div class="item" @click="addTrackToPlaylist">{{
+          $t('contextMenu.addToPlaylist')
+        }}</div>
+        <div class="item" @click="copyLink">{{
+          $t('contextMenu.copyUrl')
+        }}</div>
+        <div v-if="isTauri" class="item" @click="enqueueTrackToDownload">
+          加入多线程下载队列
+        </div>
+      </template>
+      <template v-else-if="qqSongUrl">
+        <hr />
+        <div class="item" @click="openQQSong">在 QQ 音乐中打开</div>
+        <div class="item" @click="copyLink">{{
+          $t('contextMenu.copyUrl')
+        }}</div>
+      </template>
       <div
-        v-show="!isRightClickedTrackLiked && type !== 'cloudDisk'"
-        class="item"
-        @click="like"
-      >
-        {{ $t('contextMenu.saveToMyLikedSongs') }}
-      </div>
-      <div
-        v-show="isRightClickedTrackLiked && type !== 'cloudDisk'"
-        class="item"
-        @click="like"
-      >
-        {{ $t('contextMenu.removeFromMyLikedSongs') }}
-      </div>
-      <div
-        v-if="extraContextMenuItem.includes('removeTrackFromPlaylist')"
-        class="item"
-        @click="removeTrackFromPlaylist"
-        >从歌单中删除</div
-      >
-      <div
-        v-show="type !== 'cloudDisk'"
-        class="item"
-        @click="addTrackToPlaylist"
-        >{{ $t('contextMenu.addToPlaylist') }}</div
-      >
-      <div v-show="type !== 'cloudDisk'" class="item" @click="copyLink">{{
-        $t('contextMenu.copyUrl')
-      }}</div>
-      <div
-        v-if="isTauri && !rightClickedTrack._local && type !== 'cloudDisk'"
-        class="item"
-        @click="enqueueTrackToDownload"
-      >
-        加入多线程下载队列
-      </div>
-      <div
-        v-if="extraContextMenuItem.includes('removeTrackFromCloudDisk')"
+        v-if="
+          type === 'cloudDisk' &&
+          extraContextMenuItem.includes('removeTrackFromCloudDisk')
+        "
         class="item"
         @click="removeTrackFromCloudDisk"
         >从云盘中删除</div
@@ -129,6 +132,11 @@ import { addOrRemoveTrackFromPlaylist } from '@/api/playlist';
 import { cloudDiskTrackDelete } from '@/api/user';
 import { createDragAutoScroll } from '@/utils/dragAutoScroll';
 import { isAccountLoggedIn } from '@/utils/auth';
+import { getQQSongUrl } from '@/utils/qqMusic';
+import { getTrackCover, isQQTrackId } from '@/utils/trackSource';
+import { vCachedImage } from '@/utils/imageCache';
+import { mobileState } from '@/utils/mobile';
+import { powerState } from '@/utils/powerState';
 
 const VIRTUAL_THRESHOLD = 50;
 const VIRTUAL_ROW_HEIGHT = 64;
@@ -146,6 +154,7 @@ import {
 
 export default {
   name: 'TrackList',
+  directives: { cachedImage: vCachedImage },
   components: {
     TrackListItem,
     ContextMenu,
@@ -288,6 +297,9 @@ export default {
         this.virtualRowHeight > 0 && this.validTracks.length > VIRTUAL_THRESHOLD
       );
     },
+    pauseVirtualUpdates() {
+      return !mobileState.isMobile && powerState.level >= 2;
+    },
     renderedItems() {
       const list = this.validTracks;
       if (!this.useVirtualScroll) {
@@ -323,15 +335,16 @@ export default {
     isRightClickedTrackLiked() {
       return this.likedSongSet.has(this.rightClickedTrack?.id);
     },
-    rightClickedTrackComputed() {
-      return this.type === 'cloudDisk'
-        ? {
-            id: 0,
-            name: '',
-            ar: [{ name: '' }],
-            al: { picUrl: '' },
-          }
-        : this.rightClickedTrack;
+    menuCover() {
+      return getTrackCover(this.rightClickedTrack, 224);
+    },
+    qqSongUrl() {
+      return getQQSongUrl(this.rightClickedTrack?.id);
+    },
+    showOnlineActions() {
+      return (
+        this.type !== 'cloudDisk' && isDownloadableTrack(this.rightClickedTrack)
+      );
     },
   },
   watch: {
@@ -341,11 +354,13 @@ export default {
     validTracks() {
       this.dragRowBounds = null;
       this.lastSelectedIndex = -1;
-      if (this.useVirtualScroll) {
-        this.$nextTick(() => {
-          this.measureRootOffset();
-          this.updateVirtualWindow(true);
-        });
+      this.syncVirtualWindow();
+    },
+    pauseVirtualUpdates(paused) {
+      if (!paused) this.syncVirtualWindow();
+      else if (this.scrollRaf) {
+        cancelAnimationFrame(this.scrollRaf);
+        this.scrollRaf = 0;
       }
     },
   },
@@ -361,14 +376,10 @@ export default {
   },
   mounted() {
     this.attachScrollHost();
-    if (this.useVirtualScroll) {
-      this.$nextTick(() => {
-        this.measureRootOffset();
-        this.updateVirtualWindow(true);
-      });
-    }
+    this.syncVirtualWindow();
   },
   activated() {
+    if (this.scrollListenersAttached) return;
     this.attachScrollHost();
     this.syncVirtualWindow();
   },
@@ -408,8 +419,9 @@ export default {
       }
     },
     syncVirtualWindow(immediate = false) {
-      if (!this.useVirtualScroll) return;
+      if (!this.useVirtualScroll || this.pauseVirtualUpdates) return;
       const run = () => {
+        if (!this.scrollListenersAttached || this.pauseVirtualUpdates) return;
         this.measureRootOffset();
         this.updateVirtualWindow(true);
       };
@@ -428,6 +440,7 @@ export default {
     onHostResize() {
       if (
         document.hidden ||
+        this.pauseVirtualUpdates ||
         window.innerWidth <= 0 ||
         window.innerHeight <= 0
       ) {
@@ -444,7 +457,11 @@ export default {
     },
     onHostScroll() {
       this.dragRowBounds = null;
-      if (this.scrollRaf || (!this.useVirtualScroll && !this.dragState.active))
+      if (
+        this.pauseVirtualUpdates ||
+        this.scrollRaf ||
+        (!this.useVirtualScroll && !this.dragState.active)
+      )
         return;
       this.scrollRaf = requestAnimationFrame(() => {
         this.scrollRaf = 0;
@@ -515,7 +532,9 @@ export default {
     },
     toggleTrackSelection(track, realIndex, event) {
       if (!this.isTrackSelectable(track)) {
-        this.showToast('本地曲目无需下载');
+        this.showToast(
+          isQQTrackId(track?.id) ? '此来源暂不支持下载' : '本地曲目无需下载'
+        );
         return;
       }
       const key = String(track.id);
@@ -704,8 +723,17 @@ export default {
       } else if (this.type === 'album') {
         this.player.playAlbumByID(this.id, trackID);
       } else if (this.type === 'tracklist') {
-        let trackIDs = this.validTracks.map(t => t.id);
-        this.player.replacePlaylist(trackIDs, this.id, 'artist', trackID);
+        const trackIDs = this.validTracks.map(t => t.id);
+        if (isQQTrackId(trackID)) {
+          this.player.replacePlaylist(
+            trackIDs,
+            this.$route.fullPath,
+            'url',
+            trackID
+          );
+        } else {
+          this.player.replacePlaylist(trackIDs, this.id, 'artist', trackID);
+        }
       }
     },
     play() {
@@ -759,9 +787,13 @@ export default {
         });
       }
     },
+    openQQSong() {
+      if (this.qqSongUrl) window.open(this.qqSongUrl);
+    },
     copyLink() {
       this.$copyText(
-        `https://music.163.com/song?id=${this.rightClickedTrack.id}`
+        this.qqSongUrl ||
+          `https://music.163.com/song?id=${this.rightClickedTrack.id}`
       )
         .then(() => {
           this.showToast(locale.t('toast.copied'));

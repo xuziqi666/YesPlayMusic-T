@@ -69,14 +69,14 @@
               data-drag-type="playNext"
               :data-drag-index="idx"
               @pointerdown="onItemPointerDown('playNext', idx, track, $event)"
-              @click="onQueueItemClick($event, () => playNextItem(track.id))"
+              @click="onQueueItemClick($event, () => playNextItem(idx))"
             >
               <span class="drag-grip" title="拖动排序">⋮⋮</span>
               <img
                 v-if="coverOf(track)"
+                v-cached-image:small="coverOf(track)"
                 decoding="async"
                 class="cover"
-                :src="coverOf(track)"
                 loading="lazy"
               />
               <div v-else class="cover placeholder">♪</div>
@@ -115,7 +115,7 @@
                 :key="`list-${item.id}-${item.listIndex}`"
                 class="queue-item"
                 :class="{
-                  playing: item.listIndex === player.current,
+                  playing: item.playing,
                   'is-dragging-source':
                     dragging &&
                     dragType === 'list' &&
@@ -134,24 +134,20 @@
                 @pointerdown="
                   onItemPointerDown('list', item.listIndex, item.track, $event)
                 "
-                @click="onQueueItemClick($event, () => playListTrack(item.id))"
+                @click="onQueueItemClick($event, () => playListTrack(item))"
               >
                 <span class="drag-grip" title="拖动排序">⋮⋮</span>
                 <img
                   v-if="coverOf(item.track)"
+                  v-cached-image:small="coverOf(item.track)"
                   decoding="async"
                   class="cover"
-                  :src="coverOf(item.track)"
                   loading="lazy"
                 />
                 <div v-else class="cover placeholder">♪</div>
                 <div class="meta">
                   <div class="name">
-                    <span
-                      v-if="item.listIndex === player.current"
-                      class="playing-dot"
-                      >▶</span
-                    >
+                    <span v-if="item.playing" class="playing-dot">▶</span>
                     {{ item.track.name }}
                   </div>
                   <div class="artist">{{ artistOf(item.track) }}</div>
@@ -207,9 +203,15 @@
 import { markRaw } from 'vue';
 import { mapState } from 'vuex';
 import { getTrackDetail } from '@/api/track';
-import { isLocalTrackId } from '@/utils/Player';
+import {
+  getTrackCover,
+  isLocalTrackId,
+  isQQTrackId,
+} from '@/utils/trackSource';
+import { loadLocalMusicState } from '@/utils/localMusicClient';
 import { formatTrackTime } from '@/utils/common';
 import { mobileState } from '@/utils/mobile';
+import { vCachedImage } from '@/utils/imageCache';
 import { createDragAutoScroll } from '@/utils/dragAutoScroll';
 import { getVirtualRows, virtualRowPadding } from '@/utils/virtualRows';
 import { createBackdropMaskTracker } from '@/utils/backdropMask';
@@ -218,6 +220,7 @@ const PAGE_SIZE = 100;
 
 export default {
   name: 'PlayQueueDrawer',
+  directives: { cachedImage: vCachedImage },
   data() {
     return {
       trackCache: markRaw(new Map()),
@@ -284,6 +287,9 @@ export default {
       return (this.player.list || []).slice(start, end).map((id, offset) => ({
         id,
         listIndex: start + offset,
+        playing:
+          start + offset === this.player.current &&
+          String(id) === String(this.player.currentTrackID),
         track: this.resolveTrack(id),
       }));
     },
@@ -370,7 +376,7 @@ export default {
     resolveTrack(id) {
       void this.trackCacheRev;
       if (
-        this.player.currentTrack?.id === id &&
+        String(this.player.currentTrack?.id) === String(id) &&
         this.player.currentTrack?.name
       ) {
         return this.player.currentTrack;
@@ -452,6 +458,9 @@ export default {
           ...(this.player.list || []).slice(start, end),
         ].map(String)
       );
+      if (!this.localMusic?.loaded && [...ids].some(isLocalTrackId)) {
+        loadLocalMusicState(this.$store, { setLoading: true });
+      }
       const missing = [...ids].filter(
         id =>
           !isLocalTrackId(id) && !this.trackCache.has(id) && !requests.has(id)
@@ -460,32 +469,40 @@ export default {
       missing.forEach(id => requests.add(id));
       this.loading = true;
       try {
-        for (
-          let i = 0;
-          i < missing.length && requests === this.queueRequests;
-          i += PAGE_SIZE
-        ) {
-          const chunk = missing.slice(i, i + PAGE_SIZE);
-          const res = await getTrackDetail(chunk.join(',')).catch(() => null);
-          if (requests !== this.queueRequests) return;
-          let updated = false;
-          for (const song of res?.songs || []) {
-            if (song?.id != null) {
-              this.trackCache.set(String(song.id), Object.freeze(song));
-              updated = true;
-            }
-          }
-          if (this.trackCache.size > 500) {
-            for (const key of this.trackCache.keys()) {
-              if (!ids.has(key)) this.trackCache.delete(key);
-              if (this.trackCache.size <= 500) break;
-            }
-          }
-          if (updated) this.trackCacheRev += 1;
-        }
+        // QQ 详情逐首查询，分批展示，避免其他来源的歌曲一直等待。
+        await Promise.all([
+          this.loadQueueTracks(
+            missing.filter(id => !isQQTrackId(id)),
+            PAGE_SIZE,
+            ids,
+            requests
+          ),
+          this.loadQueueTracks(missing.filter(isQQTrackId), 4, ids, requests),
+        ]);
       } finally {
         missing.forEach(id => requests.delete(id));
         if (requests === this.queueRequests) this.loading = requests.size > 0;
+      }
+    },
+    async loadQueueTracks(missing, size, visibleIds, requests) {
+      for (let i = 0; i < missing.length; i += size) {
+        if (requests !== this.queueRequests) return;
+        const chunk = missing.slice(i, i + size);
+        const res = await getTrackDetail(chunk).catch(() => null);
+        if (requests !== this.queueRequests) return;
+        for (const song of res?.songs || []) {
+          if (song?.id != null) {
+            // 详情也会被播放器和搜索结果复用，冻结原对象会破坏 Vue 的深层响应式代理。
+            this.trackCache.set(String(song.id), song);
+          }
+        }
+        if (this.trackCache.size > 500) {
+          for (const key of this.trackCache.keys()) {
+            if (!visibleIds.has(key)) this.trackCache.delete(key);
+            if (this.trackCache.size <= 500) break;
+          }
+        }
+        if (res?.songs?.length) this.trackCacheRev += 1;
       }
     },
     loadMore() {
@@ -517,10 +534,7 @@ export default {
       });
     },
     coverOf(track) {
-      const pic = track?.al?.picUrl || track?.album?.picUrl || '';
-      if (!pic) return '';
-      if (pic.startsWith('/')) return pic;
-      return `${pic.replace(/^http:/, 'https:')}?param=64y64`;
+      return getTrackCover(track, 64);
     },
     artistOf(track) {
       const ar = track?.ar || track?.artists || [];
@@ -540,11 +554,13 @@ export default {
       if (event?.target?.closest?.('button, .drag-grip')) return;
       action();
     },
-    playListTrack(id) {
-      if (id != null) this.player.playTrackOnListByID(id);
+    playListTrack({ id, listIndex }) {
+      if (id != null) this.player.playTrackOnListByID(id, 'default', listIndex);
     },
-    playNextItem(id) {
-      if (id != null) this.player.addTrackToPlayNext(id, true);
+    playNextItem(index) {
+      if (this.playNextIds[index] == null) return;
+      this.player.movePlayNextTrack(index, 0);
+      this.player.playNextTrack();
     },
     removePlayNext(idx) {
       this.player.removeTrackFromQueue(idx);
@@ -720,19 +736,20 @@ export default {
 
 .queue-scrim {
   flex: 1;
-  background: rgba(0, 0, 0, 0.16);
+  background: rgb(0 0 0 / 12%);
 }
 
 .queue-drawer {
-  width: 420px;
+  width: 440px;
   max-width: 92vw;
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--color-drawer-bg, var(--color-navbar-bg));
+  background: var(--pt-glass, var(--color-drawer-bg, var(--color-navbar-bg)));
   backdrop-filter: var(--popup-backdrop-filter, saturate(180%) blur(28px));
-  border-left: 1px solid var(--color-popup-border, rgba(128, 128, 128, 0.16));
-  box-shadow: -8px 0 32px rgba(0, 0, 0, 0.14);
+  border: 1px solid
+    var(--pt-edge, var(--color-popup-border, rgba(128, 128, 128, 0.16)));
+  box-shadow: -12px 0 36px rgb(0 0 0 / 14%);
   color: var(--color-text);
   padding-top: 64px;
   box-sizing: border-box;
@@ -742,8 +759,9 @@ export default {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 18px 10px;
-  border-bottom: 1px solid rgba(128, 128, 128, 0.14);
+  gap: 14px;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--pt-edge, rgb(128 128 128 / 14%));
 
   .title-wrap {
     display: flex;
@@ -752,12 +770,13 @@ export default {
 
     h3 {
       margin: 0;
-      font-size: 18px;
+      font-size: 19px;
       font-weight: 700;
+      letter-spacing: -0.02em;
     }
     .count {
-      font-size: 12px;
-      opacity: 0.6;
+      color: var(--pt-muted, var(--color-secondary));
+      font-size: 11px;
     }
   }
 
@@ -768,12 +787,13 @@ export default {
   }
 
   .action-btn {
+    min-height: 28px;
     font-size: 12px;
     font-weight: 600;
-    padding: 5px 10px;
-    border-radius: 6px;
+    padding: 5px 11px;
+    border-radius: 999px;
     color: var(--color-text);
-    background: var(--color-secondary-bg-for-transparent);
+    background: var(--pt-hover, var(--color-secondary-bg-for-transparent));
     transition: 0.15s;
 
     &:hover {
@@ -787,15 +807,15 @@ export default {
   }
 
   .icon-close {
-    width: 28px;
-    height: 28px;
-    border-radius: 6px;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
     font-size: 14px;
     color: var(--color-text);
     opacity: 0.72;
     &:hover {
       opacity: 1;
-      background: var(--color-secondary-bg-for-transparent);
+      background: var(--pt-hover, var(--color-secondary-bg-for-transparent));
     }
   }
 }
@@ -803,21 +823,21 @@ export default {
 .drawer-body {
   flex: 1;
   overflow-y: auto;
-  padding: 10px 10px 18px;
+  padding: 14px 12px 22px;
 }
 
 .queue-section {
-  margin-bottom: 14px;
+  margin-bottom: 18px;
 }
 
 .section-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 4px 8px 8px;
+  padding: 4px 10px 9px;
   font-size: 12px;
   font-weight: 600;
-  opacity: 0.62;
+  color: var(--pt-muted, var(--color-secondary));
 
   .hint {
     font-weight: 400;
@@ -842,16 +862,18 @@ export default {
 .queue-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  border-radius: 8px;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 12px;
   cursor: pointer;
   user-select: none;
   -webkit-user-drag: none;
   transition: background 0.15s;
 
   &:hover {
-    background: var(--color-secondary-bg-for-transparent);
+    background: var(--pt-hover, var(--color-secondary-bg-for-transparent));
+    border-color: var(--pt-edge, transparent);
     .remove-btn,
     .drag-grip {
       opacity: 0.75;
@@ -860,7 +882,11 @@ export default {
 
   &.playing {
     background: var(--color-primary-bg-for-transparent);
+    border-color: var(--color-track-playing-border, transparent);
     .name {
+      color: var(--color-primary);
+    }
+    .playing-dot {
       color: var(--color-primary);
     }
   }
@@ -898,9 +924,9 @@ export default {
   }
 
   .cover {
-    width: 38px;
-    height: 38px;
-    border-radius: 6px;
+    width: 42px;
+    height: 42px;
+    border-radius: 10px;
     object-fit: cover;
     flex-shrink: 0;
     -webkit-user-drag: none;
@@ -919,15 +945,18 @@ export default {
     min-width: 0;
 
     .name {
-      font-size: 14px;
+      font-size: 13px;
       font-weight: 600;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
     .playing-dot {
-      font-size: 11px;
-      margin-right: 4px;
+      display: inline-block;
+      width: 16px;
+      margin-right: 3px;
+      font-size: 10px;
+      text-align: center;
     }
     .artist {
       font-size: 12px;
@@ -940,16 +969,16 @@ export default {
   }
 
   .duration {
-    font-size: 12px;
-    opacity: 0.52;
+    color: var(--pt-muted, var(--color-secondary));
+    font-size: 11px;
     font-variant-numeric: tabular-nums;
     flex-shrink: 0;
   }
 
   .remove-btn {
-    width: 24px;
-    height: 24px;
-    border-radius: 6px;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
     font-size: 12px;
     color: var(--color-text);
     opacity: 0;
@@ -967,22 +996,25 @@ export default {
 }
 
 .empty-tip {
+  margin: 8px 4px;
+  border: 1px dashed var(--pt-edge, rgb(128 128 128 / 20%));
+  border-radius: 14px;
   text-align: center;
-  padding: 28px 0;
+  padding: 34px 0;
   font-size: 13px;
-  opacity: 0.5;
+  color: var(--pt-muted, var(--color-secondary));
 }
 
 .load-more-btn {
   display: block;
   width: 100%;
   margin-top: 10px;
-  padding: 8px;
-  border-radius: 8px;
+  padding: 9px;
+  border-radius: 999px;
   font-size: 13px;
   font-weight: 600;
   color: var(--color-text);
-  background: var(--color-secondary-bg-for-transparent);
+  background: var(--pt-hover, var(--color-secondary-bg-for-transparent));
   &:hover {
     background: var(--color-primary-bg-for-transparent);
     color: var(--color-primary);

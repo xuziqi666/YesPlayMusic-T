@@ -1,9 +1,9 @@
 <template>
-  <div v-show="show" ref="library">
+  <div v-show="show" ref="library" class="library-view">
     <h1>
       <img
+        v-cached-image:small="$filters.resizeImage(data.user.avatarUrl, 128)"
         class="avatar"
-        :src="$filters.resizeImage(data.user.avatarUrl, 128)"
         loading="lazy"
       />{{ data.user.nickname }}{{ $t('library.sLibrary') }}
     </h1>
@@ -42,7 +42,7 @@
       </div>
     </div>
 
-    <div class="section-two">
+    <div ref="tabs" class="section-two">
       <div class="tabs-row">
         <div class="tabs">
           <div
@@ -117,26 +117,6 @@
           @click="selectUploadFiles"
           ><svg-icon icon-class="arrow-up-alt" />{{ $t('library.uploadSongs') }}
         </button>
-        <div v-show="currentTab === 'localMusic'" class="local-actions">
-          <button class="tab-button" @click="addLocalMusicDir">
-            <svg-icon icon-class="plus" />添加文件夹
-          </button>
-          <button
-            v-if="localMusic.dirs.length"
-            class="tab-button"
-            :disabled="localMusic.loading"
-            @click="rescanLocalMusic"
-          >
-            {{ localMusic.loading ? '扫描中...' : '重新扫描' }}
-          </button>
-          <button
-            v-if="localMusic.tracks.length"
-            class="tab-button"
-            @click="playAllLocalMusic"
-          >
-            <svg-icon icon-class="play" />播放全部
-          </button>
-        </div>
       </div>
 
       <div v-show="currentTab === 'playlists'">
@@ -208,37 +188,7 @@
         />
       </div>
 
-      <div
-        v-if="isTauri && visitedTabs.localMusic"
-        v-show="currentTab === 'localMusic'"
-      >
-        <div v-if="localMusic.dirs.length" class="local-dirs-bar">
-          <span
-            v-for="dir in localMusic.dirs"
-            :key="dir"
-            class="dir-chip"
-            :title="dir"
-          >
-            {{ dir }}
-            <a class="remove-dir" @click="removeLocalMusicDir(dir)">✕</a>
-          </span>
-        </div>
-        <div
-          v-if="!localMusic.tracks.length && !localMusic.loading"
-          class="local-empty"
-        >
-          <p
-            >暂无本地音乐。点击右上角「添加文件夹」扫描 MP3 / FLAC / WAV / M4A /
-            OGG 音频。</p
-          >
-        </div>
-        <TrackList
-          v-else
-          :tracks="localMusic.tracks"
-          type="playlist"
-          dbclick-track-func="playLocalMusic"
-        />
-      </div>
+      <LocalMusic v-if="isTauri && currentTab === 'localMusic'" />
     </div>
 
     <input
@@ -275,15 +225,11 @@
 
 <script>
 import { mapActions, mapMutations, mapState } from 'vuex';
+import { vCachedImage } from '@/utils/imageCache';
 import { randomNum, dailyTask } from '@/utils/common';
 import { isAccountLoggedIn } from '@/utils/auth';
 import { uploadSong } from '@/api/user';
 import { getLyric } from '@/api/track';
-import {
-  loadLocalMusicState,
-  pickLocalMusicDir,
-  scanLocalMusicDirs,
-} from '@/utils/localMusicClient';
 import NProgress from 'nprogress';
 import locale from '@/locale';
 
@@ -292,6 +238,7 @@ import TrackList from '@/components/TrackList.vue';
 import CoverRow from '@/components/CoverRow.vue';
 import SvgIcon from '@/components/SvgIcon.vue';
 import MvRow from '@/components/MvRow.vue';
+import LocalMusic from '@/views/localMusic.vue';
 
 /**
  * Pick the lyric part from a string formed in `[timecode] lyric`.
@@ -305,7 +252,8 @@ function extractLyricPart(rawLyric) {
 
 export default {
   name: 'Library',
-  components: { SvgIcon, CoverRow, TrackList, MvRow, ContextMenu },
+  directives: { cachedImage: vCachedImage },
+  components: { SvgIcon, CoverRow, TrackList, MvRow, ContextMenu, LocalMusic },
   props: {
     active: { type: Boolean, default: true },
   },
@@ -321,9 +269,14 @@ export default {
     };
   },
   computed: {
-    ...mapState(['data', 'liked', 'localMusic', 'settings']),
+    ...mapState(['data', 'liked', 'settings']),
     isTauri() {
       return process.env.IS_TAURI === true;
+    },
+    isCloudDiskRoute() {
+      return (
+        this.$route.name === 'library' && this.$route.query.tab === 'cloudDisk'
+      );
     },
     /**
      * @returns {string[]}
@@ -378,6 +331,19 @@ export default {
     active(val) {
       if (val) this.onActivate();
     },
+    isCloudDiskRoute(open) {
+      if (this.$route.name !== 'library') return;
+      if (open) {
+        if (this.currentTab === 'cloudDisk') this.scrollToTabs();
+        else this.updateCurrentTab('cloudDisk');
+      } else if (this.currentTab === 'cloudDisk') {
+        this.initDefaultTab();
+        this.loadTabData(this.currentTab);
+      }
+    },
+    show(visible) {
+      if (visible && this.isCloudDiskRoute) this.scrollToTabs();
+    },
   },
   created() {
     this.initDefaultTab();
@@ -427,9 +393,6 @@ export default {
       else if (tab === 'mvs') this.$store.dispatch('fetchLikedMVs');
       else if (tab === 'cloudDisk') this.$store.dispatch('fetchCloudDisk');
       else if (tab === 'playHistory') this.$store.dispatch('fetchPlayHistory');
-      else if (tab === 'localMusic' && !this.localMusic.tracks.length) {
-        this.loadLocalMusic();
-      }
     },
     loadData() {
       if (this.liked.songsWithDetails.length > 0) {
@@ -466,6 +429,7 @@ export default {
       const pref = this.settings?.libraryDefaultTab || 'playlists';
       let target =
         pref === 'last' ? this.settings?.libraryLastTab || 'playlists' : pref;
+      if (this.isCloudDiskRoute) target = 'cloudDisk';
       const valid = [
         'playlists',
         'albums',
@@ -485,9 +449,6 @@ export default {
       }
       this.currentTab = target;
       this.visitedTabs[target] = true;
-      if (target === 'localMusic' && !this.localMusic.tracks.length) {
-        this.loadLocalMusic();
-      }
     },
     updateCurrentTab(tab) {
       if (!isAccountLoggedIn() && tab !== 'playlists' && tab !== 'localMusic') {
@@ -500,44 +461,19 @@ export default {
         key: 'libraryLastTab',
         value: tab,
       });
-      this.loadTabData(tab);
-      const scroller =
-        this.$el?.closest?.('.tab-scroller') ||
-        this.$root?.getActiveScroller?.() ||
-        this.$root?.$refs?.main;
-      scroller?.scrollTo({ top: 375, behavior: 'smooth' });
-    },
-    async loadLocalMusic() {
-      if (!this.isTauri) return;
-      await loadLocalMusicState(this.$store, { setLoading: true });
-    },
-    async addLocalMusicDir() {
-      const dir = await pickLocalMusicDir();
-      if (!dir) return;
-      const dirs = Array.from(new Set([...(this.localMusic.dirs || []), dir]));
-      await this.scanDirs(dirs);
-    },
-    async removeLocalMusicDir(target) {
-      const dirs = (this.localMusic.dirs || []).filter(d => d !== target);
-      await this.scanDirs(dirs);
-    },
-    async rescanLocalMusic() {
-      await this.scanDirs(this.localMusic.dirs || []);
-    },
-    async scanDirs(dirs) {
-      try {
-        const res = await scanLocalMusicDirs(this.$store, dirs);
-        if (res) {
-          this.showToast(`扫描完成，共发现 ${res.tracks.length} 首本地曲目`);
-        }
-      } catch (e) {
-        this.showToast(`扫描失败：${e}`);
+      const cloudDisk = tab === 'cloudDisk';
+      if (cloudDisk !== this.isCloudDiskRoute) {
+        this.$router.replace({
+          query: { ...this.$route.query, tab: cloudDisk ? tab : undefined },
+        });
       }
+      this.loadTabData(tab);
+      this.scrollToTabs();
     },
-    playAllLocalMusic() {
-      const ids = (this.localMusic.tracks || []).map(t => t.id);
-      if (!ids.length) return;
-      this.$store.state.player.replacePlaylist(ids, 'local', 'local', 'first');
+    scrollToTabs() {
+      this.$nextTick(() => {
+        this.$refs.tabs?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      });
     },
     goToLikedSongsList() {
       this.$router.push({ path: '/library/liked-songs' });
@@ -604,6 +540,10 @@ export default {
 </script>
 
 <style lang="scss" scoped>
+.library-view {
+  height: 100%;
+}
+
 h1 {
   font-size: 42px;
   color: var(--color-text);
@@ -704,7 +644,10 @@ h1 {
 
 .section-two {
   margin-top: 54px;
-  min-height: calc(100vh - 182px);
+  scroll-margin-top: 52px;
+  // Keep short tabs aligned with the scroller during window resizes.
+  min-height: 100%;
+  padding-bottom: 100px;
 }
 
 .tabs-row {
@@ -817,49 +760,5 @@ button.playHistory-button--selected {
   &:active {
     transform: none;
   }
-}
-
-.local-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.local-dirs-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 16px;
-  .dir-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    max-width: 360px;
-    padding: 5px 10px;
-    border-radius: 8px;
-    background: var(--color-secondary-bg);
-    color: var(--color-text);
-    font-size: 12px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    .remove-dir {
-      cursor: pointer;
-      opacity: 0.6;
-      font-size: 11px;
-      flex-shrink: 0;
-      &:hover {
-        opacity: 1;
-        color: var(--color-primary);
-      }
-    }
-  }
-}
-
-.local-empty {
-  padding: 48px 16px;
-  text-align: center;
-  color: var(--color-secondary);
-  font-size: 14px;
 }
 </style>

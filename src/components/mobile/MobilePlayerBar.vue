@@ -128,7 +128,7 @@ export default {
       );
     },
     fullTitleText() {
-      const name = this.currentTrack.name || 'YesPlayMusic-T';
+      const name = this.currentTrack.name || this.$appName;
       return this.trackSubTitle ? `${name} (${this.trackSubTitle})` : name;
     },
     artistText() {

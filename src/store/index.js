@@ -148,7 +148,9 @@ const proxiedPlayer = new Proxy(rawPlayer, {
 // 先挂入 Vuex 响应式 state，再通过响应式代理调用 init()，
 // 确保所有定时器与 Howler 回调内的 this 都指向 Vue 3 响应式代理
 store.state.player = proxiedPlayer;
-window.yesplaymusic = { player: store.state.player };
+window.cirrus = { player: store.state.player };
+// 兼容仍通过旧名称访问播放器的桌面脚本。
+window.yesplaymusic = window.cirrus;
 store.state.player.init();
 
 export { store as default };

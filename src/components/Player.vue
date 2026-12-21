@@ -1,279 +1,292 @@
 <template>
-  <div class="player" @click="handleClick" @mousedown="handleMouseDown">
+  <div
+    class="player"
+    :class="{ collapsed: barCollapsed }"
+    role="region"
+    aria-label="播放器"
+    @keydown.space.stop
+    @pointerenter="barHovered = true"
+    @pointerleave="barHovered = false"
+  >
+    <button
+      v-if="!barPinned"
+      class="player-reveal"
+      aria-label="展开播放栏"
+      :aria-expanded="!barCollapsed"
+      :tabindex="barCollapsed ? 0 : -1"
+      @click="revealBar"
+    ></button>
     <div
-      class="progress-bar"
-      :class="{
-        nyancat: settings.nyancatStyle,
-        'nyancat-stop': settings.nyancatStyle && !player.playing,
-      }"
-      @click.stop
-      @mousedown.stop
+      class="controls"
+      :inert="barCollapsed"
+      @pointerdown.capture="barKeyboardFocus = false"
+      @focusin="barKeyboardFocus = $event.target.matches(':focus-visible')"
+      @focusout="barKeyboardFocus = false"
+      @keydown="barKeyboardFocus = true"
     >
-      <vue-slider
-        v-model="player.progress"
-        :min="0"
-        :max="player.currentTrackDuration"
-        :interval="1"
-        :drag-on-click="true"
-        :duration="0"
-        :dot-size="12"
-        :height="2"
-        :tooltip-formatter="formatTrackTime"
-        :lazy="true"
-        :silent="true"
-      ></vue-slider>
-    </div>
-    <div class="controls">
+      <div class="transport">
+        <button-icon
+          class="mode-btn"
+          :disabled="!hasTrack || player.isPersonalFM"
+          :class="{ active: player.repeatMode !== 'off' || player.shuffle }"
+          :title="`${modeLabel} · 点击切换播放模式`"
+          @click="cycleMode"
+        >
+          <svg-icon :icon-class="modeIcon" />
+        </button-icon>
+        <button-icon
+          v-if="player.isPersonalFM"
+          class="fm-trash-btn"
+          title="不喜欢"
+          :disabled="!hasTrack"
+          @click="moveToFMTrash"
+        >
+          <svg-icon icon-class="thumbs-down" />
+        </button-icon>
+        <button-icon
+          v-else
+          class="prev-btn"
+          :title="$t('player.previous')"
+          :disabled="!hasTrack"
+          @click="playPrevTrack"
+        >
+          <svg-icon icon-class="play" />
+          <svg-icon icon-class="play" />
+        </button-icon>
+        <button-icon
+          ref="playButton"
+          class="play"
+          :title="$t(playing ? 'player.pause' : 'player.play')"
+          :disabled="!hasTrack"
+          @click="playOrPause"
+        >
+          <svg-icon :icon-class="playing ? 'pause' : 'play'" />
+        </button-icon>
+        <button-icon
+          class="next-btn"
+          :title="$t('player.next')"
+          :disabled="!hasTrack"
+          @click="playNextTrack"
+        >
+          <svg-icon icon-class="play" />
+          <svg-icon icon-class="play" />
+        </button-icon>
+      </div>
+
       <div class="playing">
-        <div class="container" @click.stop>
-          <div
-            class="cover-wrap"
-            :class="{ 'is-loading': player.loading }"
-            :title="
-              player.loading
-                ? player.loadingStage || '正在加载音源…'
-                : undefined
-            "
-            @click="handleCoverClick"
-          >
-            <img v-if="coverSrc" :src="coverSrc" loading="eager" />
-            <div v-else class="cover-fallback">♪</div>
-            <div v-if="player.loading" class="cover-loading-overlay">
-              <span class="cover-spinner"></span>
-            </div>
-            <div v-else class="cover-hover-hint" title="查看专辑 / 歌词">
-              <svg-icon icon-class="arrow-up" />
-            </div>
-          </div>
-          <div class="track-info" :title="audioSource">
-            <div class="title-row">
-              <div
-                :class="['name', { 'has-list': hasList() }]"
-                :title="trackFullTitle"
-                @click="handleTitleClick"
-              >
-                {{ currentTrack.name
-                }}<span v-if="trackSubTitle" class="sub-title"
-                  >({{ trackSubTitle }})</span
-                >
-              </div>
-              <button
-                v-if="qualityBadgeLabel"
-                class="quality-pill"
-                :class="{
-                  lx: isLxSource,
-                  unm: isUnmSource,
-                  local: isLocalSource,
-                  hires: isHiResSource,
-                }"
-                :title="qualityBadgeTooltip"
-                @click="openQualityMenu"
-              >
-                {{ qualityBadgeLabel }}
-              </button>
-              <span
-                v-if="player.loading"
-                class="loading-pill"
-                :title="player.loadingStage || '正在加载音源…'"
-              >
-                {{ loadingPillLabel }}
-              </span>
-            </div>
-            <div class="sub-row">
-              <div class="artist">
-                <span
-                  v-for="(ar, index) in currentTrack.ar"
-                  :key="`${ar.id}-${index}`"
-                  @click="ar.id && goToArtist(ar.id)"
-                >
-                  <span :class="{ ar: ar.id }"> {{ ar.name }} </span><span
-                    v-if="index !== currentTrack.ar.length - 1"
-                    >,
-                  </span>
-                </span>
-              </div>
-              <span
-                v-if="
-                  settings.showPlayerTime !== false &&
-                  player.currentTrackDuration > 0
-                "
-                class="time-display"
-              >
-                {{ formattedProgress }} / {{ formattedDuration }}
-              </span>
-            </div>
-          </div>
-          <div class="like-button">
-            <button-icon
-              :class="{ 'is-liked': player.isCurrentTrackLiked }"
-              :title="
-                player.isCurrentTrackLiked
-                  ? $t('player.unlike')
-                  : $t('player.like')
-              "
-              @click="likeATrack(player.currentTrack.id)"
-            >
-              <svg-icon
-                v-show="!player.isCurrentTrackLiked"
-                icon-class="heart"
-              ></svg-icon>
-              <svg-icon
-                v-show="player.isCurrentTrackLiked"
-                icon-class="heart-solid"
-              ></svg-icon>
-            </button-icon>
-          </div>
-        </div>
-        <div class="blank"></div>
-      </div>
-      <div class="middle-control-buttons">
-        <div class="blank"></div>
-        <div class="container" @click.stop>
-          <button-icon
-            v-show="!player.isPersonalFM"
-            class="prev-btn"
-            :title="$t('player.previous')"
-            @click="playPrevTrack"
-            ><svg-icon icon-class="previous"
-          /></button-icon>
-          <button-icon
-            v-show="player.isPersonalFM"
-            class="fm-trash-btn"
-            title="不喜欢"
-            @click="moveToFMTrash"
-            ><svg-icon icon-class="thumbs-down"
-          /></button-icon>
-          <button-icon
-            class="play"
-            :title="$t(player.playing ? 'player.pause' : 'player.play')"
-            @click="playOrPause"
-          >
-            <svg-icon :icon-class="player.playing ? 'pause' : 'play'"
-          /></button-icon>
-          <button-icon
-            class="next-btn"
-            :title="$t('player.next')"
-            @click="playNextTrack"
-            ><svg-icon icon-class="next"
-          /></button-icon>
-        </div>
-        <div class="blank"></div>
-      </div>
-      <div class="right-control-buttons">
-        <div class="blank"></div>
-        <div class="container" @click.stop>
-          <button
-            class="sleep-pill"
-            :class="{ active: sleepTimer.mode !== 'off' }"
-            :title="sleepTimerTooltip"
-            @click="openSleepMenu"
-          >
-            <svg viewBox="0 0 24 24" class="sleep-icon">
-              <path
-                fill="currentColor"
-                d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 18a8 8 0 1 1 8-8 8 8 0 0 1-8 8zm.5-13H11v6l5.2 3.1.8-1.2-4.5-2.7z"
-              />
-            </svg>
-            <span v-if="sleepTimerLabel" class="sleep-text">{{
-              sleepTimerLabel
+        <button
+          class="cover-wrap"
+          :disabled="!hasTrack"
+          :title="
+            player.loading ? loadingLabel : hasTrack ? '展开沉浸式歌词' : ''
+          "
+          @click="toggleLyrics"
+        >
+          <span aria-hidden="true">♪</span>
+          <img
+            v-if="coverSrc"
+            :key="coverSrc"
+            v-cached-image:small="coverSrc"
+            alt=""
+            @error="$event.target.hidden = true"
+          />
+          <span v-if="player.loading" class="cover-loading-overlay">
+            <span class="cover-spinner"></span>
+          </span>
+          <span v-else-if="hasTrack" class="cover-hover-hint">
+            <svg-icon icon-class="arrow-up" />
+          </span>
+        </button>
+        <div class="track-info" :title="hasTrack ? audioSource : ''">
+          <div class="metadata" :class="{ 'hide-time': !showTime }">
+            <span v-if="showTime" class="time-display">{{
+              formattedProgress
             }}</span>
-          </button>
-          <button-icon
-            class="queue-btn"
-            :title="$t('player.nextUp')"
-            :class="{
-              active: showQueueDrawer || $route.name === 'next',
-              disabled: player.isPersonalFM,
-            }"
-            @click="goToNextTracksPage"
-            ><svg-icon icon-class="list"
-          /></button-icon>
-          <button-icon
-            class="repeat-btn"
-            :class="{
-              active: player.repeatMode !== 'off',
-              disabled: player.isPersonalFM,
-            }"
-            :title="
-              player.repeatMode === 'one'
-                ? $t('player.repeatTrack')
-                : $t('player.repeat')
-            "
-            @click="switchRepeatMode"
-          >
-            <svg-icon
-              v-show="player.repeatMode !== 'one'"
-              icon-class="repeat"
-            />
-            <svg-icon
-              v-show="player.repeatMode === 'one'"
-              icon-class="repeat-1"
-            />
-          </button-icon>
-          <button-icon
-            class="shuffle-btn"
-            :class="{ active: player.shuffle, disabled: player.isPersonalFM }"
-            :title="$t('player.shuffle')"
-            @click="switchShuffle"
-            ><svg-icon icon-class="shuffle"
-          /></button-icon>
-          <button-icon
-            v-if="settings.enableReversedMode"
-            class="reversed-btn"
-            :class="{ active: player.reversed, disabled: player.isPersonalFM }"
-            :title="$t('player.reversed')"
-            @click="switchReversed"
-            ><svg-icon icon-class="sort-up"
-          /></button-icon>
-          <div
-            class="volume-control"
-            title="悬停滚轮可微调音量"
-            @wheel.prevent="handleVolumeWheel"
-          >
-            <button-icon :title="$t('player.mute')" @click="mute">
-              <svg-icon v-show="volume > 0.5" icon-class="volume" />
-              <svg-icon v-show="volume === 0" icon-class="volume-mute" />
-              <svg-icon
-                v-show="volume <= 0.5 && volume !== 0"
-                icon-class="volume-half"
-              />
-            </button-icon>
-            <div class="volume-bar">
-              <vue-slider
-                v-model="volume"
-                :min="0"
-                :max="1"
-                :interval="0.01"
-                :drag-on-click="true"
-                :duration="0"
-                tooltip="none"
-                :dot-size="12"
-              ></vue-slider>
+            <div class="labels">
+              <button
+                class="name"
+                :disabled="!hasTrack"
+                :title="hasTrack ? `${trackFullTitle} · 展开沉浸式歌词` : ''"
+                @click="toggleLyrics"
+                >{{ hasTrack ? trackFullTitle : $appName }}</button
+              >
+              <div v-if="player.loading" class="artist" role="status">{{
+                loadingLabel
+              }}</div>
+              <div
+                v-else-if="hasTrack && currentTrack.ar?.length"
+                class="artist"
+              >
+                <template
+                  v-for="(artist, index) in currentTrack.ar"
+                  :key="`${artist.id}-${index}`"
+                >
+                  <span v-if="index"> / </span>
+                  <button
+                    v-if="canUseNetease && artist.id"
+                    :title="artist.name"
+                    @click="goToArtist(artist.id)"
+                    >{{ artist.name }}</button
+                  >
+                  <span v-else>{{ artist.name }}</span>
+                </template>
+              </div>
+              <div v-else class="artist">{{
+                hasTrack ? '未知歌手' : '选择歌曲开始聆听'
+              }}</div>
             </div>
+            <span v-if="showTime" class="time-display">{{
+              formattedDuration
+            }}</span>
           </div>
-
-          <button-icon
-            v-if="isDesktopApp"
-            class="desktop-lyric-btn"
-            :class="{ active: desktopLyricOn }"
-            :title="desktopLyricOn ? '关闭桌面歌词' : '开启桌面歌词'"
-            @click="toggleDesktopLyric"
+          <div
+            class="progress-bar"
+            :class="{
+              nyancat: duration > 0 && settings.nyancatStyle,
+              'nyancat-stop': settings.nyancatStyle && !playing,
+            }"
           >
-            <svg-icon icon-class="desktop-lyric" />
-          </button-icon>
-
-          <button-icon
-            class="lyrics-button"
-            title="歌词"
-            style="margin-left: 12px"
-            @mousedown.left.prevent.stop="onLyricsBtnMouseDown"
-            @click.stop="onLyricsBtnClick"
-            ><svg-icon icon-class="arrow-up"
-          /></button-icon>
+            <vue-slider
+              v-if="duration > 0"
+              v-model="displayProgress"
+              :max="duration"
+              :dot-size="9"
+              :height="3"
+              :tooltip-formatter="formatTrackTime"
+              :lazy="true"
+              @drag-start="barDragging = true"
+              @drag-end="barDragging = false"
+              @vue:before-unmount="barDragging = false"
+            />
+            <span v-else class="empty-progress"></span>
+          </div>
         </div>
+      </div>
+
+      <div class="actions">
+        <div class="volume-control" @wheel.prevent="handleVolumeWheel">
+          <button-icon
+            :title="volume === 0 ? '取消静音' : $t('player.mute')"
+            @click="mute"
+          >
+            <svg-icon v-if="volume === 0" icon-class="volume-mute" />
+            <svg-icon v-else-if="volume <= 0.5" icon-class="volume-half" />
+            <svg-icon v-else icon-class="volume" />
+          </button-icon>
+          <div class="volume-bar">
+            <vue-slider
+              v-model="volume"
+              :max="1"
+              :interval="0.01"
+              :dot-size="9"
+              :tooltip-formatter="volumePercent"
+              @drag-start="barDragging = true"
+              @drag-end="barDragging = false"
+            />
+          </div>
+        </div>
+        <button-icon
+          class="like-button"
+          :class="{ active: liked }"
+          :title="liked ? $t('player.unlike') : $t('player.like')"
+          :disabled="!canUseNetease"
+          @click="likeATrack(currentTrack.id)"
+        >
+          <svg-icon :icon-class="liked ? 'heart-solid' : 'heart'" />
+        </button-icon>
+        <button-icon
+          class="queue-btn"
+          :title="$t('player.nextUp')"
+          :class="{ active: showQueueDrawer }"
+          :disabled="!hasTrack || player.isPersonalFM"
+          @click="goToNextTracksPage"
+        >
+          <svg-icon icon-class="list" />
+        </button-icon>
+        <button-icon
+          ref="moreButton"
+          class="more-btn"
+          :class="{ active: sleepTimer.mode !== 'off' || desktopLyricOn }"
+          :title="
+            sleepTimer.mode === 'off' ? '更多播放选项' : sleepTimerTooltip
+          "
+          aria-haspopup="true"
+          @mousedown.left.prevent
+          @click="openPlayerMenu('moreMenu')"
+        >
+          <svg-icon icon-class="more" />
+        </button-icon>
+        <button-icon
+          ref="pinButton"
+          class="pin-btn"
+          :class="{ active: barPinned }"
+          aria-label="固定播放栏"
+          :aria-pressed="barPinned"
+          :title="barPinned ? '取消固定，移开鼠标后自动收起' : '固定播放栏'"
+          @click="toggleBarPin"
+        >
+          <svg-icon icon-class="pin" />
+        </button-icon>
       </div>
     </div>
 
+    <ContextMenu ref="moreMenu">
+      <div
+        v-if="canUseNetease"
+        class="item"
+        :title="qualityBadgeTooltip"
+        @click="openPlayerMenu('qualityMenu')"
+      >
+        音质 · {{ qualityBadgeLabel }}
+      </div>
+      <div v-else-if="qqSongUrl" class="item-info">{{
+        qualityBadgeTooltip
+      }}</div>
+      <div v-else-if="hasTrack" class="item-info" :title="qualityBadgeTooltip">
+        本地音乐 · {{ qualityBadgeLabel }}
+      </div>
+      <div
+        class="item"
+        :title="sleepTimerTooltip"
+        @click="openPlayerMenu('sleepMenu')"
+      >
+        睡眠定时{{ sleepTimerLabel ? ` · ${sleepTimerLabel}` : '' }}
+      </div>
+      <div v-if="isDesktopApp" class="item" @click="toggleDesktopLyric">
+        {{ desktopLyricOn ? '关闭桌面歌词' : '开启桌面歌词' }}
+      </div>
+      <template v-if="hasTrack && !player.isPersonalFM">
+        <hr />
+        <div class="item" @click="player.switchRepeatMode()">
+          {{
+            player.repeatMode === 'off' ? '启用循环播放' : `${repeatLabel} ✓`
+          }}
+        </div>
+        <div class="item" @click="player.switchShuffle()">
+          {{ $t('player.shuffle') }}{{ player.shuffle ? ' ✓' : '' }}
+        </div>
+        <div
+          v-if="settings.enableReversedMode"
+          class="item"
+          @click="switchReversed"
+        >
+          {{ $t('player.reversed') }}{{ player.reversed ? ' ✓' : '' }}
+        </div>
+      </template>
+      <template v-if="canUseNetease || qqSongUrl">
+        <hr />
+        <div v-if="qqSongUrl" class="item" @click="openQQSong"
+          >在 QQ 音乐中打开</div
+        >
+        <div v-else-if="currentTrack.al?.id" class="item" @click="goToAlbum"
+          >查看专辑</div
+        >
+        <div v-if="hasList()" class="item" @click="goToList">查看播放来源</div>
+        <div v-if="canUseNetease" class="item" @click="addToPlaylist">{{
+          $t('contextMenu.addToPlaylist')
+        }}</div>
+      </template>
+    </ContextMenu>
     <ContextMenu ref="qualityMenu">
       <div class="item" @click="selectQuality('auto')">
         {{ isAutoQualityActive ? '✓ ' : '' }}最高音质优先（自动）
@@ -294,9 +307,11 @@
       <div class="item" @click="startSleepCountdown(30)">30 分钟后</div>
       <div class="item" @click="startSleepCountdown(45)">45 分钟后</div>
       <div class="item" @click="startSleepCountdown(60)">60 分钟后</div>
-      <div class="item" @click="startSleepAfterTrack">播完当前歌曲</div>
-      <hr />
-      <div class="item" @click="toggleSleepAction">
+      <div v-if="hasTrack" class="item" @click="startSleepAfterTrack"
+        >播完当前歌曲</div
+      >
+      <hr v-if="isDesktopApp || sleepTimer.mode !== 'off'" />
+      <div v-if="isDesktopApp" class="item" @click="toggleSleepAction">
         到期动作：{{
           sleepAction === 'exit' ? '退出应用' : '暂停播放'
         }}（点击切换）
@@ -320,39 +335,84 @@ import ButtonIcon from '@/components/ButtonIcon.vue';
 import ContextMenu from '@/components/ContextMenu.vue';
 import VueSlider from '@/components/VueSlider.vue';
 import { goToListSource, hasListSource } from '@/utils/playList';
-import { formatTrackTime, getTrackSubTitle } from '@/utils/common';
-import {
-  getTrackAvailableQualities,
-  isAutoQualitySetting,
-} from '@/utils/audioFormat';
+import { formatPlayerTime, getTrackSubTitle } from '@/utils/common';
+import { isAccountLoggedIn } from '@/utils/auth';
+import { getQQSongUrl } from '@/utils/qqMusic';
+import { getTrackCover } from '@/utils/trackSource';
+import { vCachedImage } from '@/utils/imageCache';
+import { powerState } from '@/utils/powerState';
+import playbackOptions from '@/components/cirrus/playbackOptions';
 import { isAndroidEnv } from '@/utils/mobile';
 
 export default {
   name: 'Player',
+  directives: { cachedImage: vCachedImage },
   components: {
     ButtonIcon,
     ContextMenu,
     VueSlider,
   },
+  mixins: [playbackOptions],
   data() {
     return {
-      mouseDownTarget: null,
-      suppressNextLyricsClick: false,
-      suppressLyricsClickTimer: null,
       desktopLyricOn: false,
       sleepAction: 'pause',
+      barCollapsed: true,
+      barHovered: false,
+      barKeyboardFocus: false,
+      barDragging: false,
+      activeBarMenu: null,
     };
   },
   computed: {
     ...mapState([
       'player',
       'settings',
-      'data',
+      'showLyrics',
       'showQueueDrawer',
       'sleepTimer',
     ]),
-    currentTrack() {
-      return this.player.currentTrack;
+    barPinned() {
+      return this.settings.playerBarPinned !== false;
+    },
+    keepBarOpen() {
+      return (
+        this.barPinned ||
+        this.barHovered ||
+        this.barKeyboardFocus ||
+        this.barDragging ||
+        this.activeBarMenu?.showMenu ||
+        this.showQueueDrawer
+      );
+    },
+    playing() {
+      return this.hasTrack && this.player.playing;
+    },
+    showTime() {
+      return this.settings.showPlayerTime !== false;
+    },
+    liked() {
+      return this.canUseNetease && this.player.isCurrentTrackLiked;
+    },
+    qqSongUrl() {
+      return this.hasTrack ? getQQSongUrl(this.currentTrack?.id) : '';
+    },
+    modeIcon() {
+      if (this.player.repeatMode === 'one') return 'repeat-1';
+      return this.player.shuffle ? 'shuffle' : 'repeat';
+    },
+    repeatLabel() {
+      if (this.player.repeatMode === 'off') return '顺序播放';
+      return this.$t(
+        this.player.repeatMode === 'one'
+          ? 'player.repeatTrack'
+          : 'player.repeat'
+      );
+    },
+    modeLabel() {
+      return this.modeIcon === 'shuffle'
+        ? this.$t('player.shuffle')
+        : this.repeatLabel;
     },
     trackSubTitle() {
       return getTrackSubTitle(
@@ -365,85 +425,32 @@ export default {
       return this.trackSubTitle ? `${name} (${this.trackSubTitle})` : name;
     },
     coverSrc() {
-      const pic = this.currentTrack?.al?.picUrl || '';
-      if (!pic) return '';
-      if (pic.startsWith('/')) return pic;
-      return `${pic.replace(/^http:/, 'https:')}?param=128y128`;
+      return this.hasTrack ? getTrackCover(this.currentTrack, 128) : '';
     },
-    qualityOptions() {
-      return getTrackAvailableQualities(
-        this.currentTrack,
-        this.player.audioSourceBadge
-      );
+    loadingLabel() {
+      return this.player.loadingStage || '正在加载音源…';
     },
-    activeTrackOverrideLevel() {
-      const ov = this.player.trackQualityOverride;
-      if (ov && String(ov.trackId) === String(this.currentTrack?.id)) {
-        return String(ov.level || '').toLowerCase();
-      }
-      return '';
-    },
-    isAutoQualityActive() {
-      return (
-        isAutoQualitySetting(this.settings.musicQuality) &&
-        !this.activeTrackOverrideLevel
-      );
-    },
-    qualityBadgeLabel() {
-      const meta = this.player.audioSourceBadge;
-      if (meta && meta.label) return meta.label;
-      const q = String(this.settings.musicQuality || 'auto');
-      const map = {
-        auto: '自动',
-        128000: '128K',
-        192000: '192K',
-        320000: '320K',
-        flac: 'FLAC',
-        999000: 'Hi-Res',
-      };
-      return map[q] || '自动';
-    },
-    isLxSource() {
-      return (this.player.audioSourceBadge?.source || '').startsWith('lx:');
-    },
-    isUnmSource() {
-      return (this.player.audioSourceBadge?.source || '').startsWith('unm:');
-    },
-    isLocalSource() {
-      return this.player.audioSourceBadge?.source === 'local';
-    },
-    isHiResSource() {
-      return ['FLAC', 'Hi-Res', 'LX·FLAC', 'LX·Hi-Res'].includes(
-        this.qualityBadgeLabel
-      );
-    },
-    loadingPillLabel() {
-      const s = this.player.loadingStage || '';
-      if (s.includes('LX')) return 'LX 解析中';
-      if (s.includes('解灰')) return '解灰中';
-      if (s.includes('缓冲')) return '缓冲中';
-      if (s.includes('降级')) return '降级中';
-      if (s.includes('音质')) return '切音质';
-      return '加载中';
-    },
-    qualityBadgeTooltip() {
-      const meta = this.player.audioSourceBadge;
-      if (this.isLocalSource) {
-        return meta?.detail || '本地音频文件';
-      }
-      if (meta?.detail) {
-        return `${meta.detail}（点击切换目标音质）`;
-      }
-      return `点击切换音质（目标音质：${this.qualityBadgeLabel}）`;
+    displayProgress: {
+      get(_vm, previous) {
+        // 底栏不可见时停止订阅进度，歌词开始收起时立即显示当前播放位置。
+        if (powerState.level >= 2 || this.barCollapsed || this.showLyrics) {
+          return previous ?? 0;
+        }
+        return this.hasTrack ? this.player.progress : 0;
+      },
+      set(value) {
+        this.player.progress = value;
+      },
     },
     formattedProgress() {
-      return formatTrackTime(Math.floor(this.player.progress || 0)) || '0:00';
+      return this.formatTrackTime(this.displayProgress);
+    },
+    duration() {
+      // currentTrackDuration 为自动切歌预留了一秒，界面显示完整时长。
+      return this.hasTrack ? Math.floor((this.currentTrack.dt || 0) / 1000) : 0;
     },
     formattedDuration() {
-      return (
-        formatTrackTime(Math.floor(this.player.currentTrackDuration || 0)) ||
-        '0:00'
-      );
+      return this.formatTrackTime(this.duration);
     },
     sleepTimerLabel() {
       if (this.sleepTimer.mode === 'afterTrack') return '播完本首';
@@ -468,9 +475,6 @@ export default {
         this.player.volume = value;
       },
     },
-    playing() {
-      return this.player.playing;
-    },
     audioSource() {
       if (this.player._howler?._src?.includes?.('kuwo.cn')) {
         return '音源来自酷我音乐';
@@ -484,10 +488,29 @@ export default {
       );
     },
   },
+  watch: {
+    keepBarOpen: {
+      immediate: true,
+      handler(keepOpen) {
+        clearTimeout(this.barHideTimer);
+        if (keepOpen) {
+          this.barCollapsed = false;
+        } else if (!this.barCollapsed) {
+          this.barHideTimer = setTimeout(() => {
+            this.barCollapsed = true;
+          }, 600);
+        }
+      },
+    },
+    'player.enabled'(enabled) {
+      // 存在历史播放记录时播放器会在初始化时自行注册媒体控制。
+      if (enabled) this.player._initMediaSession();
+    },
+  },
   mounted() {
-    this.setupMediaControls();
     window.addEventListener('keydown', this.handleKeydown);
     window.addEventListener('focus', this.refreshDesktopLyricState);
+    window.addEventListener('blur', this.resetBarPointer);
     this.refreshDesktopLyricState();
     // 由 Rust osd 窗口开关直接事件推送，消除 1.5s 后台 IPC 轮询
     const ipc = this.getIpc();
@@ -496,18 +519,38 @@ export default {
     });
   },
   beforeUnmount() {
+    clearTimeout(this.barHideTimer);
+    clearTimeout(this.osdRefreshTimer);
     this._unlistenOsdState?.();
     this._unlistenOsdState = null;
     window.removeEventListener('keydown', this.handleKeydown);
     window.removeEventListener('focus', this.refreshDesktopLyricState);
-    if (this.suppressLyricsClickTimer) {
-      clearTimeout(this.suppressLyricsClickTimer);
-      this.suppressLyricsClickTimer = null;
-    }
+    window.removeEventListener('blur', this.resetBarPointer);
   },
   methods: {
-    ...mapMutations(['toggleLyrics']),
+    ...mapMutations(['toggleLyrics', 'updateModal']),
     ...mapActions(['showToast', 'likeATrack']),
+    toggleBarPin() {
+      this.$store.commit('updateSettings', {
+        key: 'playerBarPinned',
+        value: !this.barPinned,
+      });
+    },
+    revealBar(event) {
+      // 鼠标移到底边时已经展开，键盘唤回时把焦点移入播放栏。
+      if (event.detail !== 0) return;
+      this.barCollapsed = false;
+      this.$nextTick(() => {
+        const button = this.hasTrack
+          ? this.$refs.playButton
+          : this.$refs.pinButton;
+        button.$el.focus({ preventScroll: true });
+      });
+    },
+    resetBarPointer() {
+      this.barHovered = false;
+      this.barDragging = false;
+    },
     getIpc() {
       try {
         return window.require && window.require('electron')?.ipcRenderer;
@@ -534,129 +577,83 @@ export default {
       this.desktopLyricOn = !this.desktopLyricOn;
       ipc.send('osdToggle');
       // 稍后与 Rust 真实状态对齐
-      setTimeout(this.refreshDesktopLyricState, 300);
+      clearTimeout(this.osdRefreshTimer);
+      this.osdRefreshTimer = setTimeout(this.refreshDesktopLyricState, 300);
     },
-    armSuppressNextLyricsClick() {
-      this.suppressNextLyricsClick = true;
-      if (this.suppressLyricsClickTimer) {
-        clearTimeout(this.suppressLyricsClickTimer);
-      }
-      this.suppressLyricsClickTimer = setTimeout(() => {
-        this.suppressNextLyricsClick = false;
-        this.suppressLyricsClickTimer = null;
-      }, 400);
-    },
-    consumeSuppressedLyricsClick() {
-      if (!this.suppressNextLyricsClick) return false;
-      this.suppressNextLyricsClick = false;
-      if (this.suppressLyricsClickTimer) {
-        clearTimeout(this.suppressLyricsClickTimer);
-        this.suppressLyricsClickTimer = null;
-      }
-      return true;
-    },
-    onLyricsBtnMouseDown() {
-      this.armSuppressNextLyricsClick();
-      this.toggleLyrics();
-    },
-    onLyricsBtnClick() {
-      if (this.consumeSuppressedLyricsClick()) return;
-      this.toggleLyrics();
-    },
-    handleClick(event) {
-      if (this.consumeSuppressedLyricsClick()) return;
-      if (event.target == this.mouseDownTarget) {
-        this.toggleLyrics();
-      }
-    },
-    handleMouseDown(event) {
-      this.mouseDownTarget = event.target;
-      if (
-        event.button === 0 &&
-        !event.target?.closest?.('.container, .progress-bar, button, a, input')
-      ) {
-        this.armSuppressNextLyricsClick();
-        this.toggleLyrics();
-      }
-    },
-    playPrevTrack() {
-      this.player.playPrevTrack();
-    },
-    playOrPause() {
-      this.player.playOrPause();
-    },
-    playNextTrack() {
-      if (this.player.isPersonalFM) {
-        this.player.playNextFMTrack();
+    cycleMode() {
+      const { player } = this;
+      if (player.shuffle) {
+        player.repeatMode = 'off';
+        player.switchShuffle();
       } else {
-        this.player.playNextTrack();
+        player.switchRepeatMode();
+        if (player.repeatMode === 'off') player.switchShuffle();
       }
+      this.showToast(this.modeLabel);
     },
     goToNextTracksPage() {
-      if (this.player.isPersonalFM) return;
+      if (!this.hasTrack || this.player.isPersonalFM) return;
       this.$store.commit('toggleQueueDrawer');
     },
-    handleCoverClick() {
-      if (!this.player.currentTrack?.al?.id) {
-        this.toggleLyrics();
-        return;
-      }
-      this.goToAlbum();
+    addToPlaylist() {
+      if (!isAccountLoggedIn())
+        return this.showToast(this.$t('toast.needToLogin'));
+      const modalName = 'addTrackToPlaylistModal';
+      this.updateModal({ modalName, key: 'selectedTrackIDs', value: [] });
+      this.updateModal({
+        modalName,
+        key: 'selectedTrackID',
+        value: this.currentTrack.id,
+      });
+      this.updateModal({ modalName, key: 'show', value: true });
     },
-    handleTitleClick() {
-      if (this.hasList()) this.goToList();
-    },
-    openQualityMenu(e) {
-      if (this.isLocalSource) return;
-      this.$refs.qualityMenu.openMenu(e);
-    },
-    isQualityOptionActive(opt) {
-      if (this.activeTrackOverrideLevel) {
-        return this.activeTrackOverrideLevel === opt.level;
-      }
-      const actualLevel = String(
-        this.player.audioSourceBadge?.level || ''
-      ).toLowerCase();
-      if (actualLevel) {
-        if (
-          opt.level === 'hires' &&
-          ['hires', 'jymaster', 'sky', 'jyeffect'].includes(actualLevel)
-        ) {
-          return true;
+    async openPlayerMenu(name) {
+      // 等父菜单的点击事件收起后再打开子菜单，保持滚动锁定。
+      await this.$nextTick();
+      const menu = this.$refs[name];
+      if (!menu) return;
+      if (menu.showMenu) return menu.closeMenu();
+      if (name === 'moreMenu') {
+        for (const child of [this.$refs.qualityMenu, this.$refs.sleepMenu]) {
+          if (child.showMenu) child.closeMenu();
         }
-        return actualLevel === opt.level;
       }
-      return String(this.settings.musicQuality) === opt.value;
+      const { right, top } = this.$el.getBoundingClientRect();
+      // 菜单挂载到 body，切换子菜单时只跟踪当前面板的显隐。
+      this.activeBarMenu = menu;
+      menu.openMenu({ x: right, y: top });
+      await this.$nextTick();
+      const panel = menu.$refs.menu;
+      if (!panel) return;
+      panel.style.maxHeight = `${Math.max(100, top - 16)}px`;
+      panel.style.overflowY = 'auto';
+      menu.setMenu(top - panel.offsetHeight - 8, right - panel.offsetWidth);
+      panel.addEventListener('keydown', this.handleMenuKeydown);
     },
-    selectQuality(value) {
-      if (value === 'auto') {
-        if (this.isAutoQualityActive) return;
-        this.$store.commit('changeMusicQuality', 'auto');
-        this.player.switchQuality(null);
-        this.showToast('已切换为最高音质优先（自动匹配）');
-        return;
-      }
-      const opt = this.qualityOptions.find(q => q.value === value);
-      if (isAutoQualitySetting(this.settings.musicQuality)) {
-        if (this.activeTrackOverrideLevel === opt?.level) return;
-        this.player.switchQuality(value);
-        this.showToast(
-          `当前歌曲已切换至 ${opt?.label ?? value}（全局保持最高音质优先）`
-        );
-        return;
-      }
-      if (
-        String(this.settings.musicQuality) === value &&
-        !this.activeTrackOverrideLevel
-      ) {
-        return;
-      }
-      this.$store.commit('changeMusicQuality', value);
-      this.player.switchQuality(null);
-      this.showToast(`已切换至 ${opt?.label ?? value}`);
-    },
-    openSleepMenu(e) {
-      this.$refs.sleepMenu.openMenu(e);
+    handleMenuKeydown(event) {
+      const menu = event.currentTarget;
+      const items = [...menu.querySelectorAll('.item')];
+      const current = items.findIndex(item =>
+        item.classList.contains('highlighted')
+      );
+      if (event.key === 'Escape') {
+        this.$refs.moreButton.$el.focus();
+      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const forward = event.key === 'ArrowDown';
+        const next = forward
+          ? current + 1
+          : current <= 0
+            ? items.length - 1
+            : current - 1;
+        const item = items[next % items.length];
+        items[current]?.classList.remove('highlighted');
+        item.classList.add('highlighted');
+        item.scrollIntoView({ block: 'nearest' });
+      } else if (event.key === 'Enter' || event.key === ' ') {
+        items[current]?.click();
+      } else return;
+      event.stopPropagation();
+      event.preventDefault();
     },
     startSleepCountdown(minutes) {
       this.player.setSleepTimer(minutes, this.sleepAction);
@@ -676,37 +673,23 @@ export default {
     },
     toggleSleepAction() {
       this.sleepAction = this.sleepAction === 'pause' ? 'exit' : 'pause';
-      if (this.sleepTimer.mode === 'countdown') {
-        const leftMin = Math.max(
-          1,
-          Math.ceil((this.sleepTimer.remainingSec || 60) / 60)
-        );
-        this.player.setSleepTimer(leftMin, this.sleepAction);
-      } else if (this.sleepTimer.mode === 'afterTrack') {
-        this.player.setSleepTimerAfterTrack(this.sleepAction);
+      if (this.sleepTimer.mode !== 'off') {
+        this.player.sleepTimer.action = this.sleepAction;
+        this.$store.commit('updateSleepTimer', { action: this.sleepAction });
       }
     },
     cancelSleepTimer() {
       this.player.clearSleepTimer();
       this.showToast('已取消睡眠定时');
     },
-    handleVolumeWheel(e) {
-      const step = 0.05;
-      const delta = e.deltaY < 0 ? step : -step;
-      const next = Math.max(
-        0,
-        Math.min(1, Number((this.volume + delta).toFixed(2)))
-      );
-      this.volume = next;
+    volumePercent(value) {
+      return `${Math.round(value * 100)}%`;
     },
-    formatTrackTime(value) {
-      return formatTrackTime(value);
-    },
-    hasList() {
-      return hasListSource();
-    },
-    goToList() {
-      goToListSource();
+    formatTrackTime: formatPlayerTime,
+    hasList: hasListSource,
+    goToList: goToListSource,
+    openQQSong() {
+      if (this.qqSongUrl) window.open(this.qqSongUrl);
     },
     goToAlbum() {
       if (this.player.currentTrack.al.id === 0) return;
@@ -718,12 +701,6 @@ export default {
     moveToFMTrash() {
       this.player.moveToFMTrash();
     },
-    switchRepeatMode() {
-      this.player.switchRepeatMode();
-    },
-    switchShuffle() {
-      this.player.switchShuffle();
-    },
     switchReversed() {
       this.player.switchReversed();
     },
@@ -731,24 +708,8 @@ export default {
       this.player.mute();
     },
 
-    setupMediaControls() {
-      if ('mediaSession' in navigator) {
-        navigator.mediaSession.setActionHandler('play', () => {
-          this.playOrPause();
-        });
-        navigator.mediaSession.setActionHandler('pause', () => {
-          this.playOrPause();
-        });
-        navigator.mediaSession.setActionHandler('previoustrack', () => {
-          this.playPrevTrack();
-        });
-        navigator.mediaSession.setActionHandler('nexttrack', () => {
-          this.playNextTrack();
-        });
-      }
-    },
-
     handleKeydown(event) {
+      if (!this.hasTrack || event.defaultPrevented || event.repeat) return;
       switch (event.code) {
         case 'MediaPlayPause':
           this.playOrPause();
@@ -760,8 +721,9 @@ export default {
           this.playNextTrack();
           break;
         default:
-          break;
+          return;
       }
+      event.preventDefault();
     },
   },
 };
@@ -769,339 +731,485 @@ export default {
 
 <style lang="scss" scoped>
 .player {
+  --bar-offset: 18px;
   position: fixed;
-  bottom: 0;
+  bottom: var(--bar-offset);
+  left: var(--pt-rail, 0px);
   right: 0;
-  left: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  height: 56px;
-  box-sizing: border-box;
-  background-color: var(--color-navbar-bg);
-  border-top: 1px solid rgba(128, 128, 128, 0.08);
+  margin-inline: auto;
+  width: min(820px, calc(100% - var(--pt-rail, 0px) - 42px));
+  height: 64px;
+  border-radius: 28px;
   z-index: 100;
+  container-type: inline-size;
+  color: var(--color-text);
+  transition:
+    left 240ms ease,
+    width 240ms ease;
+  -webkit-app-region: no-drag;
+  user-select: none;
+
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: linear-gradient(
+      120deg,
+      color-mix(in srgb, var(--pt-card, var(--color-navbar-bg)) 96%, white),
+      var(--pt-glass, var(--color-navbar-bg))
+    );
+    backdrop-filter: blur(var(--pt-blur, 24px)) saturate(145%);
+    border: 1px solid var(--pt-edge, rgb(255 255 255 / 50%));
+    box-shadow:
+      inset 0 1px 0 var(--color-popup-highlight),
+      0 6px 26px rgb(0 0 0 / 10%);
+    pointer-events: none;
+  }
+
+  &.collapsed {
+    border-top-color: transparent;
+    pointer-events: none;
+
+    &::before,
+    .controls {
+      transform: translateY(calc(100% + var(--bar-offset) + 24px));
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    &::before,
+    .controls {
+      transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+  }
+
+  button:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
 }
 
-.progress-bar {
+.player-reveal {
   position: absolute;
-  top: -7px;
-  left: 0;
-  right: 0;
-  margin: 0;
-  width: 100%;
-  z-index: 2;
-  &.nyancat {
-    top: -10px;
+  top: 100%;
+  inset-inline: 0;
+  margin-inline: auto;
+  width: min(160px, 100%);
+  height: var(--bar-offset);
+  padding: 0;
+  display: grid;
+  place-items: end center;
+  background: none;
+  pointer-events: auto;
+  cursor: pointer;
+
+  &::after {
+    content: '';
+    width: 64px;
+    height: 3px;
+    border-radius: 4px 4px 0 0;
+    background: var(--pt-muted, var(--color-text));
+    opacity: 0;
+  }
+
+  .collapsed &::after {
+    opacity: 0.75;
+  }
+
+  &:focus-visible::after {
+    opacity: 1;
+    background: var(--color-primary);
   }
 }
 
 .controls {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
+  gap: 14px;
   height: 100%;
-  padding: {
-    right: 10vw;
-    left: 10vw;
-  }
+  padding: 0 16px;
 }
 
-@media (max-width: 1336px) {
-  .controls {
-    padding: 0 5vw;
-  }
+.transport,
+.actions,
+.volume-control {
+  display: flex;
+  align-items: center;
 }
 
-.blank {
-  flex-grow: 1;
+.transport {
+  gap: 4px;
+  padding-right: 10px;
+  border-right: 1px solid var(--pt-edge, rgb(128 128 128 / 18%));
+}
+
+.controls .button-icon {
+  color: inherit;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  margin: 0;
+  border-radius: 50%;
+  flex-shrink: 0;
+
+  .svg-icon {
+    color: inherit;
+    width: 15px;
+    height: 15px;
+  }
+
+  &.play {
+    width: 36px;
+    height: 36px;
+    .svg-icon {
+      width: 18px;
+      height: 18px;
+    }
+  }
+
+  &.prev-btn,
+  &.next-btn {
+    .svg-icon {
+      width: 8px;
+      height: 13px;
+      transform: scaleY(1.45);
+    }
+  }
+
+  &.prev-btn .svg-icon {
+    transform: scale(-1, 1.45);
+  }
+
+  &.active {
+    color: var(--color-primary);
+  }
+
+  &.pin-btn .svg-icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  &.pin-btn:not(.active) .svg-icon {
+    fill: none;
+  }
+
+  &:disabled {
+    cursor: default;
+    opacity: 0.38;
+    background: none;
+    transform: none;
+  }
 }
 
 .playing {
-  display: flex;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 11px;
+}
+
+.cover-wrap {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--color-secondary-bg-for-transparent);
+  color: var(--pt-muted, var(--color-secondary));
+  font-size: 18px;
+  box-shadow: 0 3px 9px rgb(0 0 0 / 18%);
+  cursor: pointer;
+
+  &:disabled {
+    cursor: default;
+  }
+
+  > img:not([hidden]) {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    user-select: none;
+  }
+}
+
+.cover-hover-hint,
+.cover-loading-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  z-index: 1;
+  color: white;
+  background: rgb(0 0 0 / 42%);
+  opacity: 0;
+  transition: opacity 160ms ease;
+  pointer-events: none;
+
+  .svg-icon {
+    width: 15px;
+    height: 15px;
+  }
+}
+
+.cover-wrap:hover .cover-hover-hint,
+.cover-loading-overlay {
+  opacity: 1;
+}
+
+.cover-spinner {
+  width: 17px;
+  height: 17px;
+  border: 2px solid rgb(255 255 255 / 40%);
+  border-top-color: white;
+  border-radius: 50%;
+  animation: player-cover-spin 0.72s linear infinite;
+}
+
+.track-info,
+.metadata,
+.labels {
   min-width: 0;
+}
+
+.track-info {
+  display: grid;
+  height: 44px;
+  grid-template-rows: 1fr 10px;
+  align-items: center;
+}
+
+.metadata {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: end;
+  column-gap: 6px;
+  min-height: 27px;
+
+  &.hide-time {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.labels {
+  display: grid;
+  justify-items: center;
+  align-content: center;
   overflow: hidden;
 }
 
-.playing .container {
-  display: flex;
-  align-items: center;
-  min-width: 0;
+.name,
+.artist {
+  display: block;
   max-width: 100%;
-  .cover-wrap {
-    position: relative;
-    height: 40px;
-    width: 40px;
-    flex-shrink: 0;
-    border-radius: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+  color: var(--color-text);
+}
+
+.name {
+  padding: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.18;
+  cursor: pointer;
+
+  &:disabled {
+    cursor: default;
+  }
+}
+
+.artist {
+  color: var(--pt-muted, var(--color-secondary));
+  font-size: 11px;
+  line-height: 1.3;
+  opacity: 0.83;
+
+  button {
+    max-width: 150px;
+    padding: 0;
     overflow: hidden;
+    color: inherit;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
     cursor: pointer;
-    box-shadow: 0 4px 8px -2px rgba(0, 0, 0, 0.16);
 
-    img,
-    .cover-fallback {
-      height: 40px;
-      width: 40px;
-      object-fit: cover;
-      user-select: none;
-      display: block;
-    }
-    .cover-fallback {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: var(--color-secondary-bg);
-      color: var(--color-text);
-      opacity: 0.6;
-      font-size: 18px;
-    }
-    .cover-loading-overlay {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: rgba(0, 0, 0, 0.48);
-      backdrop-filter: blur(2px);
-      z-index: 2;
-    }
-    .cover-spinner {
-      width: 18px;
-      height: 18px;
-      border-radius: 50%;
-      border: 2px solid rgba(255, 255, 255, 0.28);
-      border-top-color: #fff;
-      animation: player-cover-spin 0.72s linear infinite;
-    }
-    .cover-hover-hint {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: rgba(0, 0, 0, 0.42);
-      color: #fff;
-      opacity: 0;
-      transition: opacity 0.18s ease;
-      .svg-icon {
-        width: 16px;
-        height: 16px;
-      }
-    }
-    &:hover .cover-hover-hint {
-      opacity: 1;
-    }
-  }
-  .track-info {
-    height: 40px;
-    margin-left: 12px;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    min-width: 0;
-
-    .title-row {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      margin-bottom: 2px;
-      min-width: 0;
-    }
-    .quality-pill {
-      flex-shrink: 0;
-      font-size: 10px;
-      font-weight: 700;
-      line-height: 1;
-      padding: 3px 6px;
-      border-radius: 5px;
-      background: var(--color-secondary-bg-for-transparent);
-      color: var(--color-text);
-      opacity: 0.78;
-      transition:
-        opacity 0.15s ease,
-        background-color 0.15s ease,
-        color 0.15s ease;
-      &:hover {
-        opacity: 1;
-        background: var(--color-primary-bg-for-transparent);
-        color: var(--color-primary);
-      }
-      &.hires {
-        background: rgba(217, 154, 38, 0.18);
-        color: #d99a26;
-      }
-      &.lx {
-        background: rgba(124, 58, 237, 0.16);
-        color: #8b5cf6;
-      }
-      &.unm {
-        background: rgba(16, 185, 129, 0.16);
-        color: #10b981;
-      }
-      &.local {
-        background: rgba(51, 94, 234, 0.16);
-        color: var(--color-primary);
-        cursor: default;
-      }
-    }
-    .loading-pill {
-      flex-shrink: 0;
-      font-size: 10px;
-      font-weight: 600;
-      line-height: 1;
-      padding: 3px 6px;
-      border-radius: 5px;
-      background: rgba(51, 94, 234, 0.16);
-      color: var(--color-primary);
-      animation: player-loading-pulse 1.2s ease-in-out infinite;
-    }
-    .sub-row {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-    }
-    .time-display {
-      flex-shrink: 0;
-      font-size: 11px;
-      opacity: 0.58;
-      color: var(--color-text);
-      font-variant-numeric: tabular-nums;
-      &::before {
-        content: '·';
-        margin-right: 6px;
-        opacity: 0.7;
-      }
-    }
-    .name {
-      min-width: 0;
-      font-weight: 600;
-      font-size: 15px;
-      line-height: 1.25;
-      opacity: 0.88;
-      color: var(--color-text);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      .sub-title {
-        font-weight: 500;
-        opacity: 0.64;
-        margin-left: 4px;
-      }
-    }
-    .has-list {
-      cursor: pointer;
-      &:hover {
-        text-decoration: underline;
-      }
-    }
-    .artist {
-      min-width: 0;
-      font-size: 12px;
-      opacity: 0.58;
-      color: var(--color-text);
-      display: -webkit-box;
-      -webkit-box-orient: vertical;
-      -webkit-line-clamp: 1;
-      overflow: hidden;
-      word-break: break-all;
-      span.ar {
-        cursor: pointer;
-        &:hover {
-          text-decoration: underline;
-        }
-      }
-    }
-  }
-}
-
-.middle-control-buttons {
-  display: flex;
-}
-
-.middle-control-buttons .container {
-  flex: 1;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  padding: 0 8px;
-  .button-icon {
-    margin: 0 8px;
-  }
-  .play {
-    height: 38px;
-    width: 38px;
-    .svg-icon {
-      width: 22px;
-      height: 22px;
-    }
-  }
-}
-
-.right-control-buttons {
-  display: flex;
-}
-
-.right-control-buttons .container {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  .expand {
-    margin-left: 24px;
-    .svg-icon {
-      height: 24px;
-      width: 24px;
-    }
-  }
-  .active .svg-icon {
-    color: var(--color-primary);
-  }
-  .sleep-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 5px 7px;
-    margin-right: 4px;
-    border-radius: 8px;
-    color: var(--color-text);
-    opacity: 0.72;
-    font-size: 12px;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-    transition:
-      opacity 0.15s ease,
-      background-color 0.15s ease,
-      color 0.15s ease;
-
-    .sleep-icon {
-      width: 16px;
-      height: 16px;
-    }
     &:hover {
-      opacity: 1;
-      background: var(--color-secondary-bg-for-transparent);
-    }
-    &.active {
-      opacity: 1;
-      color: var(--color-primary);
-      background: var(--color-primary-bg-for-transparent);
-    }
-  }
-  .volume-control {
-    margin-left: 4px;
-    display: flex;
-    align-items: center;
-    .volume-bar {
-      width: 84px;
+      text-decoration: underline;
     }
   }
 }
 
-.like-button {
-  flex-shrink: 0;
-  margin-left: 12px;
-  .is-liked :deep(.svg-icon) {
+.time-display {
+  padding-bottom: 1px;
+  color: var(--pt-muted, var(--color-secondary));
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+
+.progress-bar {
+  height: 10px;
+  margin-inline: 0;
+
+  :deep(.vue-slider) {
+    width: 100%;
+  }
+
+  :deep(.vue-slider-rail),
+  :deep(.vue-slider-process) {
+    height: 3px;
+    border-radius: 2px;
+  }
+
+  :deep(.vue-slider-rail) {
+    background: rgb(128 128 128 / 22%);
+  }
+
+  &:not(.nyancat) :deep(.vue-slider-process) {
+    background: var(--color-primary);
+  }
+
+  :deep(.vue-slider-dot) {
+    width: 9px !important;
+    height: 9px !important;
+  }
+
+  &:not(.nyancat) :deep(.vue-slider-dot-handle) {
+    border: 2px solid var(--color-primary);
+    background: var(--color-solid-bg);
+  }
+}
+
+.empty-progress {
+  display: block;
+  height: 3px;
+  margin-top: 3.5px;
+  border-radius: 2px;
+  background: rgb(128 128 128 / 22%);
+}
+
+.actions {
+  gap: 5px;
+  padding-left: 4px;
+
+  .button-icon :deep(.svg-icon) {
+    width: 15px;
+    height: 15px;
+  }
+}
+
+.volume-control {
+  gap: 5px;
+}
+
+.volume-bar {
+  width: 68px;
+
+  :deep(.vue-slider) {
+    width: 100%;
+  }
+
+  :deep(.vue-slider-rail),
+  :deep(.vue-slider-process) {
+    height: 2.5px;
+    border-radius: 2px;
+  }
+
+  :deep(.vue-slider-rail) {
+    background: rgb(128 128 128 / 26%);
+  }
+
+  :deep(.vue-slider-process) {
+    background: var(--pt-muted, var(--color-text));
+    opacity: 0.75;
+  }
+
+  :deep(.vue-slider-dot) {
+    width: 9px !important;
+    height: 9px !important;
+  }
+
+  :deep(.vue-slider-dot-handle) {
+    border: 1px solid rgb(128 128 128 / 20%);
+    background: var(--color-solid-bg);
+  }
+
+  &:hover :deep(.vue-slider-process) {
+    background: var(--color-primary);
+    opacity: 1;
+  }
+}
+
+.controls .like-button.active {
+  color: var(--color-primary);
+
+  :deep(.svg-icon) {
     animation: player-heart-pop 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+.item.highlighted {
+  color: var(--color-primary);
+  background: var(--color-primary-bg-for-transparent);
+}
+
+@container (max-width: 600px) {
+  .controls {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 4px;
+    padding: 0 9px;
+  }
+
+  .transport {
+    padding-right: 4px;
+    border-right: 0;
+  }
+
+  .controls .mode-btn,
+  .volume-bar,
+  .controls .like-button {
+    display: none;
+  }
+
+  .playing {
+    grid-template-columns: 32px minmax(0, 1fr);
+    column-gap: 7px;
+  }
+
+  .cover-wrap {
+    height: 32px;
+    width: 32px;
+  }
+
+  .actions {
+    gap: 1px;
+    padding-left: 0;
+  }
+
+  .transport {
+    gap: 0;
+  }
+}
+
+@container (max-width: 450px) {
+  .metadata {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .time-display {
+    display: none;
   }
 }
 
@@ -1117,29 +1225,9 @@ export default {
   }
 }
 
-.button-icon.disabled {
-  cursor: default;
-  opacity: 0.38;
-  &:hover {
-    background: none;
-  }
-  &:active {
-    transform: unset;
-  }
-}
 @keyframes player-cover-spin {
   to {
     transform: rotate(360deg);
-  }
-}
-
-@keyframes player-loading-pulse {
-  0%,
-  100% {
-    opacity: 0.62;
-  }
-  50% {
-    opacity: 1;
   }
 }
 </style>

@@ -1,5 +1,6 @@
 import Dexie from 'dexie';
 import store from '@/store';
+import { isNeteaseTrackId } from '@/utils/trackSource';
 import { fetchWithTimeout } from '@/utils/request';
 import {
   extToAudioMime,
@@ -442,7 +443,7 @@ export async function cacheLyric(id, lyrics, expectedClearEpoch) {
     return;
   return db.lyric
     .put({
-      id: Number(id),
+      id: isNeteaseTrackId(id) ? Number(id) : String(id),
       lyrics,
       updateTime: Date.now(),
     })
@@ -453,9 +454,11 @@ export async function cacheLyric(id, lyrics, expectedClearEpoch) {
 export async function getLyricFromCache(id) {
   await waitPendingClear();
   const epoch = cacheClearEpoch;
-  const numeric = await db.lyric.get(Number(id));
-  if (cacheClearEpoch !== epoch) return undefined;
-  if (numeric) return numeric;
+  if (isNeteaseTrackId(id)) {
+    const numeric = await db.lyric.get(Number(id));
+    if (cacheClearEpoch !== epoch) return undefined;
+    if (numeric) return numeric;
+  }
   const legacy = await db.lyric.get(String(id));
   if (cacheClearEpoch !== epoch) return undefined;
   return legacy;

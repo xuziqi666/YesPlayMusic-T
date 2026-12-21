@@ -1,8 +1,17 @@
 import store from '@/store';
+import { watch } from 'vue';
 import request from '@/utils/request';
 import { getCookie } from '@/utils/auth';
 import { mapTrackPlayableStatus } from '@/utils/common';
 import { LEVEL_TO_BR, resolveQualityLevel } from '@/utils/audioFormat';
+import { loadLocalMusicState } from '@/utils/localMusicClient';
+import { powerState } from '@/utils/powerState';
+import { getQQLyrics, getQQTrack } from '@/utils/qqMusic';
+import {
+  isLocalTrackId,
+  isNeteaseTrackId,
+  isQQTrackId,
+} from '@/utils/trackSource';
 import {
   cacheTrackDetailsBulk,
   getTrackDetailFromCache,
@@ -20,6 +29,7 @@ import {
  * @param {string|number|null} [levelOverride] - 可选覆盖音质/level（用于降级重试）
  */
 export async function getMP3(id, levelOverride = null) {
+  if (!String(id).split(',').every(isNeteaseTrackId)) return { data: [] };
   const level = resolveQualityLevel(
     levelOverride ?? store.state.settings?.musicQuality ?? 'auto'
   );
@@ -65,9 +75,61 @@ const trackDetailRequests = new Map();
  * @param {string|number} ids - 音乐 id, 例如 ids=405998841,33894312
  */
 export function getTrackDetail(ids) {
-  const idsStr = String(ids ?? '').trim();
-  if (!idsStr) return Promise.resolve({ songs: [], privileges: [] });
-  const idsInArray = idsStr.split(',').filter(Boolean);
+  const orderedIds = String(ids ?? '')
+    .split(',')
+    .map(id => id.trim())
+    .filter(Boolean);
+  if (!orderedIds.length) return Promise.resolve({ songs: [], privileges: [] });
+  if (orderedIds.every(isNeteaseTrackId)) return getNeteaseDetails(orderedIds);
+  return getMixedDetails(orderedIds);
+}
+
+async function getLocalDetails(ids) {
+  const library = store.state.localMusic;
+  if (!library.loaded && !library.tracks.length) {
+    await loadLocalMusicState(store, { setLoading: true });
+  }
+  const tracks = store.state.localMusic.tracks;
+  if (ids.size === 1) return [tracks.find(track => ids.has(track.id))];
+  return tracks.filter(track => ids.has(track.id));
+}
+
+async function getQQDetails(ids) {
+  // QQ 的公开详情接口一次查询一首，恢复长队列时限制并发数。
+  const tracks = [];
+  for (let i = 0; i < ids.length; i += 4) {
+    const batch = ids.slice(i, i + 4);
+    const results = await Promise.all(
+      batch.map(id => getQQTrack(id).catch(() => null))
+    );
+    tracks.push(...results);
+  }
+  return tracks;
+}
+
+async function getMixedDetails(orderedIds) {
+  const uniqueIds = [...new Set(orderedIds)];
+  const netease = uniqueIds.filter(isNeteaseTrackId);
+  const local = uniqueIds.filter(isLocalTrackId);
+  const qq = uniqueIds.filter(isQQTrackId);
+  const [online, files, qqSongs] = await Promise.all([
+    netease.length ? getNeteaseDetails(netease).catch(() => null) : null,
+    local.length ? getLocalDetails(new Set(local)) : [],
+    getQQDetails(qq),
+  ]);
+  // 不同来源独立失败，按原队列顺序恢复成功项，包括重复曲目。
+  const byId = new Map();
+  for (const song of [...(online?.songs || []), ...files, ...qqSongs]) {
+    if (song?.id != null) byId.set(String(song.id), song);
+  }
+  return {
+    songs: orderedIds.map(id => byId.get(id)).filter(Boolean),
+    privileges: online?.privileges || [],
+  };
+}
+
+function getNeteaseDetails(idsInArray) {
+  const idsStr = idsInArray.join(',');
   const clearEpoch = getCacheClearEpoch();
   const pending = trackDetailRequests.get(idsStr);
   if (pending && pending.clearEpoch === clearEpoch) {
@@ -120,18 +182,43 @@ const hasLyrics = result =>
 const lyricTtl = result =>
   hasLyrics(result) ? LYRIC_TTL_MS : EMPTY_LYRIC_TTL_MS;
 
+function lyricMemoryLimit() {
+  if (powerState.level >= 2) return 4;
+  if (powerState.level === 1) return 8;
+  return LYRIC_MEM_CACHE_MAX;
+}
+
 function rememberLyric(id, data, clearEpoch, updateTime = Date.now()) {
   if (id == null || !data) return;
   if (clearEpoch !== getCacheClearEpoch()) return;
   const key = String(id);
+  const limit = lyricMemoryLimit();
   if (lyricMemCache.has(key)) {
     lyricMemCache.delete(key);
-  } else if (lyricMemCache.size >= LYRIC_MEM_CACHE_MAX) {
+  } else if (lyricMemCache.size >= limit) {
     const firstKey = lyricMemCache.keys().next().value;
     lyricMemCache.delete(firstKey);
   }
   lyricMemCache.set(key, { data, updateTime, clearEpoch });
 }
+
+function trimLyricMemoryCache(maxEntries = LYRIC_MEM_CACHE_MAX) {
+  const limit = Math.max(
+    0,
+    Math.min(LYRIC_MEM_CACHE_MAX, Number(maxEntries) || 0)
+  );
+  while (lyricMemCache.size > limit) {
+    const firstKey = lyricMemCache.keys().next().value;
+    lyricMemCache.delete(firstKey);
+  }
+}
+
+watch(
+  () => powerState.level,
+  () => {
+    trimLyricMemoryCache(lyricMemoryLimit());
+  }
+);
 
 /** 同步读取内存歌词缓存，供全屏歌词首次挂载第 0 帧即确定有词/无词布局，杜绝横向跳动 */
 export function peekLyricCache(id) {
@@ -147,7 +234,7 @@ export function peekLyricCache(id) {
  */
 export function getLyric(id, { reloadLocal = false } = {}) {
   const key = String(id);
-  const local = key.startsWith('local:');
+  const local = isLocalTrackId(id);
   const clearEpoch = getCacheClearEpoch();
   const pending = lyricRequests.get(key);
   if (pending?.clearEpoch === clearEpoch && !(local && reloadLocal)) {
@@ -177,6 +264,13 @@ export function getLyric(id, { reloadLocal = false } = {}) {
       }
       return result || empty;
     }
+    if (isQQTrackId(id)) {
+      const result = (await getQQLyrics(id).catch(() => null)) || empty;
+      rememberLyric(id, result, clearEpoch);
+      if (hasLyrics(result)) cacheLyric(id, result, clearEpoch);
+      return result;
+    }
+    if (!isNeteaseTrackId(id)) return empty;
     let result = await request({
       url: '/lyric/new',
       method: 'get',

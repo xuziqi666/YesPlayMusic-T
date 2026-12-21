@@ -4,10 +4,14 @@ mod download;
 mod ipc;
 mod local_music;
 mod lx_source;
+mod native_audio;
 mod ncbl;
 mod net_guard;
 #[cfg(desktop)]
 mod osd;
+#[cfg(windows)]
+mod power;
+mod qq_music;
 mod server;
 mod settings;
 #[cfg(desktop)]
@@ -20,6 +24,8 @@ mod taskbar;
 mod tray;
 mod unm;
 mod update;
+
+const APP_NAME: &str = env!("CARGO_PKG_NAME");
 
 #[cfg(desktop)]
 use serde_json::Value;
@@ -52,6 +58,12 @@ const BASE_WEBVIEW_ARGS: &str = "\
 #[cfg(desktop)]
 static LAST_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "windows")]
+static FIRST_FRAME_PENDING: AtomicBool = AtomicBool::new(true);
+#[cfg(windows)]
+static STARTUP_CLOAKED: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static START_HIDDEN: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "windows")]
 static HIDDEN_TO_TRAY: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "windows")]
 static WEBVIEW_SUSPENDED: AtomicBool = AtomicBool::new(false);
@@ -65,7 +77,7 @@ static MAIN_WEBVIEW_MEMORY_LOW: AtomicBool = AtomicBool::new(false);
 static SUSPEND_GENERATION: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_os = "windows")]
 static LOW_MEM_GENERATION: AtomicU64 = AtomicU64::new(0);
-/// 窗口最小化或隐藏至托盘后延迟进入低内存回收的等待秒数，避开 DWM 动画与短时切屏抖动
+/// 遮挡、最小化或隐藏到托盘后，避开 DWM 动画和短时切屏再降低内存目标。
 #[cfg(target_os = "windows")]
 const LOW_MEM_DELAY_SECS: u64 = 8;
 #[cfg(target_os = "windows")]
@@ -79,22 +91,6 @@ fn emit_maximized(win: &tauri::WebviewWindow, maximized: bool) {
         let _ = win.emit("isMaximized", serde_json::json!([maximized]));
     }
 }
-
-/// 整理 Rust 宿主进程默认堆（不再调用 SetProcessWorkingSetSize 强制驱逐活跃 Axum 页，避免后台 API 请求触发硬缺页）。
-#[cfg(target_os = "windows")]
-pub fn trim_host_memory() {
-    use windows::Win32::System::Memory::{GetProcessHeap, HeapCompact, HEAP_FLAGS};
-
-    unsafe {
-        if let Ok(heap) = GetProcessHeap() {
-            let _ = HeapCompact(heap, HEAP_FLAGS(0));
-        }
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-#[allow(dead_code)]
-pub fn trim_host_memory() {}
 
 #[cfg(desktop)]
 fn build_browser_args(proxy: &str) -> String {
@@ -182,8 +178,7 @@ fn cancel_main_low_memory() {
 #[cfg(all(desktop, not(target_os = "windows")))]
 fn cancel_main_low_memory() {}
 
-/// 最小化/隐藏托盘后延迟执行低内存目标切换与宿主工作集修剪：
-/// 避免在 WM_SIZE 最小化动画瞬间同步触发 V8/Skia 缓存回收、HeapCompact 堆锁与热页驱逐导致卡顿。
+/// 复用同一个延时任务。完全遮挡时保留当前页面和最后一帧，由 WebView2 回收闲置缓存。
 #[cfg(target_os = "windows")]
 fn schedule_main_low_memory(app: &tauri::AppHandle) {
     let generation = LOW_MEM_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
@@ -203,12 +198,12 @@ fn schedule_main_low_memory(app: &tauri::AppHandle) {
             };
             let still_inactive = HIDDEN_TO_TRAY.load(Ordering::Relaxed)
                 || win.is_minimized().unwrap_or(false)
-                || !win.is_visible().unwrap_or(true);
-            if !still_inactive {
+                || !win.is_visible().unwrap_or(true)
+                || power::is_covered(&main);
+            if !still_inactive || !power::enabled(&main, "smartPower") {
                 return;
             }
             set_main_webview_memory_low(&win, true);
-            tauri::async_runtime::spawn_blocking(trim_host_memory);
         });
     });
 }
@@ -250,14 +245,26 @@ fn resume_webview(app: &tauri::AppHandle) {
                 WEBVIEW_CONTROLLER_HIDDEN.store(false, Ordering::Relaxed);
             }
         });
-        if !visible {
-            schedule_tray_suspend(app);
-        }
+    }
+    // 隐藏时收到控制指令也会使旧的挂起任务失效，即使 WebView 还没进入挂起。
+    if !visible {
+        schedule_tray_suspend(app);
     }
 }
 
 #[cfg(all(desktop, not(target_os = "windows")))]
 fn resume_webview(_app: &tauri::AppHandle) {}
+
+#[cfg(desktop)]
+fn dispatch_media_control(app: &tauri::AppHandle, payload: Value) {
+    let Some(action) = payload["action"].as_str() else { return };
+    if native_audio::background_command(action, payload["position"].as_f64()) {
+        return;
+    }
+    dispatch_after_resume(app, move |app| {
+        let _ = app.emit_to("main", "media-control", serde_json::json!([payload]));
+    });
+}
 
 #[cfg(desktop)]
 fn dispatch_after_resume(
@@ -295,14 +302,15 @@ fn drain_pending_wake_actions(app: &tauri::AppHandle) {
 }
 
 #[cfg(target_os = "windows")]
-fn can_suspend_webview() -> bool {
+fn can_suspend_webview(app: &tauri::AppHandle) -> bool {
     HIDDEN_TO_TRAY.load(Ordering::Relaxed)
+        && power::ready_to_suspend(app)
         && !download::has_active_tasks()
-        && !ipc::player_is_busy(
+        && (native_audio::background_active() || !ipc::player_is_busy(
             &server::PLAYER_STATE
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()),
-        )
+        ))
 }
 
 #[cfg(target_os = "windows")]
@@ -312,7 +320,7 @@ fn try_suspend_webview(app: &tauri::AppHandle, generation: u64) {
     use windows_core::Interface;
 
     if SUSPEND_GENERATION.load(Ordering::Relaxed) != generation
-        || !can_suspend_webview()
+        || !can_suspend_webview(app)
         || WEBVIEW_SUSPENDED.load(Ordering::Relaxed)
         || WEBVIEW_SUSPEND_PENDING.load(Ordering::Relaxed)
     {
@@ -348,7 +356,7 @@ fn try_suspend_webview(app: &tauri::AppHandle, generation: u64) {
                     || window.is_visible().unwrap_or(false);
                 let needs_wake = visible
                     || SUSPEND_GENERATION.load(Ordering::Relaxed) != generation
-                    || !can_suspend_webview()
+                    || !can_suspend_webview(&main)
                     || !PENDING_WAKE_ACTIONS.lock().unwrap().is_empty();
                 let mut suspended = result.is_ok() && suspended;
                 if needs_wake {
@@ -381,7 +389,7 @@ fn try_suspend_webview(app: &tauri::AppHandle, generation: u64) {
 
 #[cfg(target_os = "windows")]
 fn schedule_tray_suspend(app: &tauri::AppHandle) {
-    if !HIDDEN_TO_TRAY.load(Ordering::Relaxed) {
+    if !HIDDEN_TO_TRAY.load(Ordering::Relaxed) || !power::suspension_enabled(app) {
         return;
     }
     let generation = SUSPEND_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
@@ -393,8 +401,62 @@ fn schedule_tray_suspend(app: &tauri::AppHandle) {
     });
 }
 
+// WebView2 在宿主隐藏时可能不提交首帧。先让它开始合成，绘制完成后再由 DWM 呈现主窗口。
+#[cfg(windows)]
+fn set_startup_cloak(win: &tauri::WebviewWindow, enabled: bool) -> bool {
+    use windows::Win32::Foundation::{BOOL, HWND};
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
+
+    let Ok(hwnd) = win.hwnd() else { return false };
+    let flag = BOOL::from(enabled);
+    unsafe {
+        DwmSetWindowAttribute(
+            HWND(hwnd.0),
+            DWMWA_CLOAK,
+            (&flag as *const BOOL).cast(),
+            std::mem::size_of::<BOOL>() as u32,
+        )
+        .is_ok()
+    }
+}
+
+#[cfg(windows)]
+fn reveal_first_frame(win: &tauri::WebviewWindow) {
+    if STARTUP_CLOAKED.load(Ordering::Relaxed) && set_startup_cloak(win, false) {
+        STARTUP_CLOAKED.store(false, Ordering::Relaxed);
+    }
+}
+
+// 首屏通知与启动超时都在主线程处理。页面刷新和晚到的回调不能唤出托盘中的窗口。
+#[cfg(target_os = "windows")]
+fn finish_startup(app: &tauri::AppHandle) {
+    if FIRST_FRAME_PENDING.swap(false, Ordering::Relaxed) {
+        if START_HIDDEN.swap(false, Ordering::Relaxed) {
+            hide_main_window(app);
+            return;
+        }
+        if let Some(win) = app.get_webview_window("main").filter(|win| set_startup_cloak(win, true)) {
+            STARTUP_CLOAKED.store(true, Ordering::Relaxed);
+            // 异常页面或不支持绘制通知的运行时也应能显示错误信息并接受操作。
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(750)).await;
+                if STARTUP_CLOAKED.load(Ordering::Relaxed) {
+                    let main = win.clone();
+                    let _ = win.run_on_main_thread(move || reveal_first_frame(&main));
+                }
+            });
+        }
+        show_main_window(app);
+    }
+}
+
 #[cfg(desktop)]
 fn show_main_window(app: &tauri::AppHandle) {
+    #[cfg(target_os = "windows")]
+    if FIRST_FRAME_PENDING.load(Ordering::Relaxed) {
+        START_HIDDEN.store(false, Ordering::Relaxed);
+        return;
+    }
     if let Some(win) = app.get_webview_window("main") {
         cancel_main_low_memory();
         #[cfg(target_os = "windows")]
@@ -403,6 +465,8 @@ fn show_main_window(app: &tauri::AppHandle) {
         resume_webview(app);
         set_main_webview_memory_low(&win, false);
         let _ = win.unminimize();
+        #[cfg(windows)]
+        power::visibility_changed(app, false);
         let _ = win.set_focus();
     }
 }
@@ -412,7 +476,20 @@ fn hide_main_window(app: &tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         if win.hide().is_ok() {
             #[cfg(target_os = "windows")]
-            HIDDEN_TO_TRAY.store(true, Ordering::Relaxed);
+            {
+                FIRST_FRAME_PENDING.store(false, Ordering::Relaxed);
+                reveal_first_frame(&win);
+                HIDDEN_TO_TRAY.store(true, Ordering::Relaxed);
+                power::visibility_changed(app, false);
+                // 隐藏宿主窗口时 WebView2 仍可能报告文档可见。立即停绘，播放与下载继续运行。
+                let _ = win.with_webview(|webview| unsafe {
+                    if HIDDEN_TO_TRAY.load(Ordering::Relaxed)
+                        && webview.controller().SetIsVisible(false).is_ok()
+                    {
+                        WEBVIEW_CONTROLLER_HIDDEN.store(true, Ordering::Relaxed);
+                    }
+                });
+            }
             schedule_main_low_memory(app);
             #[cfg(target_os = "windows")]
             schedule_tray_suspend(app);
@@ -445,23 +522,30 @@ pub fn run() {
 
     #[cfg(desktop)]
     {
+        use tauri_plugin_window_state::StateFlags;
+        let state_flags = StateFlags::all() & !StateFlags::FULLSCREEN;
+        // Windows 由首屏就绪事件显示窗口，避免插件在恢复尺寸时提前显示空白 WebView。
+        #[cfg(target_os = "windows")]
+        let state_flags = state_flags & !StateFlags::VISIBLE;
         builder = builder
             // 单实例：再次启动时唤起已有窗口
             .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+                #[cfg(windows)]
+                if _argv.iter().any(|arg| arg == "--autostart") { return; }
                 show_main_window(app);
             }))
             // 窗口大小/位置持久化（排除 FULLSCREEN 标志，避免退出全屏后下次启动还原为全屏状态）
             .plugin(
                 tauri_plugin_window_state::Builder::default()
-                    .with_state_flags(
-                        tauri_plugin_window_state::StateFlags::all()
-                            & !tauri_plugin_window_state::StateFlags::FULLSCREEN,
-                    )
+                    .with_state_flags(state_flags)
                     .build(),
             )
             .plugin(tauri_plugin_global_shortcut::Builder::new().build())
             .plugin(tauri_plugin_autostart::init(
                 tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+                #[cfg(windows)]
+                Some(vec!["--autostart"]),
+                #[cfg(not(windows))]
                 None,
             ));
     }
@@ -484,10 +568,14 @@ pub fn run() {
         local_music::pick_local_music_dir,
         local_music::scan_local_music,
         local_music::get_local_music,
+        native_audio::native_audio,
+        qq_music::qq_search,
+        qq_music::qq_track,
+        qq_music::qq_audio,
+        qq_music::qq_lyrics,
         lx_source::lx_get_state,
         lx_source::lx_import_file,
         lx_source::lx_import_url,
-        lx_source::lx_import_text,
         lx_source::lx_select_script,
         lx_source::lx_set_enabled,
         lx_source::lx_reload_active,
@@ -501,7 +589,6 @@ pub fn run() {
         download::download_enqueue,
         download::download_pause_task,
         download::download_resume_task,
-        download::download_cancel_task,
         download::download_remove_task,
         download::download_pause_all,
         download::download_resume_all,
@@ -513,10 +600,25 @@ pub fn run() {
         download::download_set_session_cookie,
     ]);
 
+    let mut context = tauri::generate_context!();
+    // 直接运行 cargo build --release 时 Tauri 仍选择 devUrl，沿用内嵌服务地址。
+    if cfg!(all(desktop, dev, not(debug_assertions))) {
+        let build = &mut context.config_mut().build;
+        if let Some(tauri::utils::config::FrontendDist::Url(url)) = &build.frontend_dist {
+            build.dev_url = Some(url.clone());
+        }
+    }
+
     builder
         .setup(|app| {
             // 全局设置（由前端 'settings' channel 推送，对应 electron-store）
             app.manage(settings::Settings::load(app.handle()));
+            #[cfg(windows)]
+            START_HIDDEN.store(
+                std::env::args_os().any(|arg| arg == "--autostart")
+                    && app.state::<settings::Settings>().get_setting("silentAutostart") == Some(Value::Bool(true)),
+                Ordering::Relaxed,
+            );
 
             // 本地服务：静态资源 + /api（网易云 API）+ /player + /local + /lastfm/callback + /audio-proxy
             if let Err(e) = server::start(app.handle().clone()) {
@@ -528,24 +630,36 @@ pub fn run() {
             lx_source::init(app.handle());
             download::init(app.handle());
 
-            let url: tauri::Url = if cfg!(debug_assertions) {
-                "http://127.0.0.1:20201".parse().unwrap()
-            } else {
-                "http://127.0.0.1:27232".parse().unwrap()
-            };
-
             #[cfg(desktop)]
             {
+                // 两个桌面窗口都使用应用来源，避免为每个 IPC 命令重复编译远程 URL 匹配器。
                 let mut win_builder = tauri::WebviewWindowBuilder::new(
                     app,
                     "main",
-                    tauri::WebviewUrl::External(url),
+                    tauri::WebviewUrl::default(),
                 )
-                .title("YesPlayMusic-T")
+                .title(APP_NAME)
                 .inner_size(1440.0, 840.0)
                 .min_inner_size(1080.0, 720.0)
                 // Windows 上隐藏系统标题栏，由前端 Win32Titlebar 组件自绘
                 .decorations(false);
+
+                #[cfg(target_os = "windows")]
+                {
+                    win_builder = win_builder
+                        .visible(false)
+                        .background_color(tauri::window::Color(24, 24, 27, 255));
+                }
+
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                {
+                    win_builder = win_builder.on_page_load(|_, payload| {
+                        if matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+                            && !native_audio::background_active() {
+                            native_audio::reset();
+                        }
+                    });
+                }
 
                 let proxy = app
                     .state::<settings::Settings>()
@@ -563,6 +677,8 @@ pub fn run() {
                 app.manage(BrowserArgs(browser_args));
 
                 let win = win_builder.build()?;
+                #[cfg(windows)]
+                power::init(&win);
                 enable_local_notifications(&win);
 
                 let w = win.clone();
@@ -571,6 +687,8 @@ pub fn run() {
                     tauri::WindowEvent::Resized(_) => {
                         let is_minimized = w.is_minimized().unwrap_or(false);
                         if minimized.swap(is_minimized, Ordering::Relaxed) != is_minimized {
+                            #[cfg(windows)]
+                            power::visibility_changed(w.app_handle(), is_minimized);
                             if is_minimized {
                                 schedule_main_low_memory(w.app_handle());
                             } else {
@@ -586,12 +704,21 @@ pub fn run() {
                         }
                     }
                     tauri::WindowEvent::Focused(true) => {
+                        // WebView 在宿主已经隐藏后仍可能发出焦点事件。
+                        #[cfg(windows)]
+                        if HIDDEN_TO_TRAY.load(Ordering::Relaxed) || w.is_minimized().unwrap_or(false) {
+                            return;
+                        }
+                        #[cfg(windows)]
+                        power::activity(w.app_handle());
                         cancel_main_low_memory();
                         resume_webview(w.app_handle());
                         set_main_webview_memory_low(&w, false);
                         #[cfg(target_os = "windows")]
                         taskbar::refresh_visible_progress(w.app_handle());
                     }
+                    #[cfg(windows)]
+                    tauri::WindowEvent::Focused(false) | tauri::WindowEvent::Moved(_) | tauri::WindowEvent::ScaleFactorChanged { .. } => power::changed(),
                     tauri::WindowEvent::CloseRequested { api, .. } => {
                         let app = w.app_handle();
                         if ipc::handle_close(app) {
@@ -622,6 +749,17 @@ pub fn run() {
                 };
                 taskbar::apply_backdrop(app.handle(), &backdrop, dark_mode);
 
+                #[cfg(target_os = "windows")]
+                {
+                    // 入口脚本加载失败时也允许用户看到错误、关闭或重新加载应用。
+                    let handle = app.handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                        let main = handle.clone();
+                        let _ = handle.run_on_main_thread(move || finish_startup(&main));
+                    });
+                }
+
                 smtc::init(app.handle());
                 tray::init(app.handle())?;
                 osd::init(app.handle());
@@ -637,6 +775,11 @@ pub fn run() {
 
             #[cfg(not(desktop))]
             {
+                let url: tauri::Url = if cfg!(debug_assertions) {
+                    "http://127.0.0.1:20201".parse().unwrap()
+                } else {
+                    "http://127.0.0.1:27232".parse().unwrap()
+                };
                 let _win = tauri::WebviewWindowBuilder::new(
                     app,
                     "main",
@@ -649,10 +792,14 @@ pub fn run() {
 
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running tauri application")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                #[cfg(windows)]
+                power::shutdown();
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                native_audio::shutdown();
                 app.state::<settings::Settings>().flush_sync();
             }
         });

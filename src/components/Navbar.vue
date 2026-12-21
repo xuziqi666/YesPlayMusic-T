@@ -1,139 +1,288 @@
 <template>
   <div>
-    <nav
-      :class="{
-        'has-win-controls': showWin32Controls,
-      }"
-      data-tauri-drag-region
-      @dblclick="onNavDblClick"
-    >
-      <button-icon
-        class="fullscreen-button"
-        :title="isFullscreen ? '退出全屏 (F11)' : '全屏 (F11)'"
-        @click.stop="toggleFullscreen"
-        @dblclick.stop.prevent
-      >
-        <svg-icon
-          :icon-class="isFullscreen ? 'fullscreen-exit' : 'fullscreen'"
-        />
-      </button-icon>
-      <div class="navigation-buttons" data-tauri-drag-region>
-        <button-icon class="nav-back-btn" @click="go('back')"
-          ><svg-icon icon-class="arrow-left"
-        /></button-icon>
-        <button-icon class="nav-forward-btn" @click="go('forward')"
-          ><svg-icon icon-class="arrow-right"
-        /></button-icon>
+    <nav class="sidebar-nav" :class="{ collapsed }" aria-label="主导航">
+      <div class="brand" data-tauri-drag-region @dblclick="onNavDblClick">
+        <button
+          class="brand-mark"
+          :title="collapsed ? '展开侧边栏' : '收起侧边栏'"
+          :aria-expanded="!collapsed"
+          @click="collapsed = !collapsed"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 10v4 M7.5 6.5v11 M12 3v18 M16.5 7v10 M21 10v4" />
+          </svg>
+        </button>
+        <strong data-tauri-drag-region>{{ $appName }}</strong>
+        <button class="nav-back-btn" title="返回上一页" @click="go('back')">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 5l-7 7 7 7M5 12h15" />
+          </svg>
+        </button>
+        <button
+          class="collapse-btn"
+          title="收起侧边栏"
+          @click="collapsed = true"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="14" rx="2" />
+            <path d="M9 5v14" />
+          </svg>
+        </button>
+      </div>
+      <div class="search-box">
+        <div class="container" :class="{ active: inputFocus }">
+          <div class="input">
+            <input
+              ref="searchInput"
+              v-model="keywords"
+              type="search"
+              title="输入歌曲、歌手或专辑，使用 qq:关键词 搜索 QQ 音乐"
+              :aria-label="$t('nav.search')"
+              :placeholder="inputFocus ? '' : $t('nav.search')"
+              @input="onSearchInput"
+              @keydown.down.prevent="moveSuggestCursor(1)"
+              @keydown.up.prevent="moveSuggestCursor(-1)"
+              @keydown.enter.prevent="onSearchEnter"
+              @keydown.esc="closeSuggestions"
+              @focus="onSearchFocus"
+              @blur="onSearchBlur"
+            />
+          </div>
+          <button
+            :title="$t('nav.search')"
+            tabindex="-1"
+            @mousedown.prevent
+            @click="
+              keywords.trim() && inputFocus
+                ? doSearch()
+                : $refs.searchInput.focus()
+            "
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="10.5" cy="10.5" r="6.5" />
+              <path d="M15.5 15.5L21 21" />
+            </svg>
+          </button>
+        </div>
+        <transition
+          name="suggest-fade"
+          @enter="onSuggestEnter"
+          @before-leave="onSuggestBeforeLeave"
+        >
+          <div
+            v-if="showSuggestPanel"
+            ref="suggestPanel"
+            class="search-suggest-panel"
+            @mousedown.prevent
+          >
+            <div
+              class="suggest-search-all"
+              :class="{ highlighted: suggestActiveIdx === -1 }"
+              @mouseenter="suggestActiveIdx = -1"
+              @click="doSearch"
+            >
+              <svg-icon icon-class="search" />
+              <span class="suggest-label"
+                >搜索「<strong>{{ keywords.trim() }}</strong
+                >」的全部结果</span
+              >
+            </div>
+            <div
+              v-for="group in suggestGroups"
+              :key="group.key"
+              class="suggest-group"
+            >
+              <div class="suggest-group-title">{{ group.label }}</div>
+              <div
+                v-for="item in group.items"
+                :key="`${group.key}-${item.id}`"
+                class="suggest-item"
+                :class="{
+                  highlighted: suggestActiveIdx === item.flatIndex,
+                }"
+                @mouseenter="suggestActiveIdx = item.flatIndex"
+                @click="selectSuggestion(item)"
+              >
+                <img
+                  v-if="item.cover"
+                  v-cached-image:small="item.cover"
+                  class="suggest-thumb"
+                  :class="{ round: item.kind === 'artist' }"
+                  loading="lazy"
+                />
+                <div class="suggest-meta">
+                  <div class="suggest-name">{{ item.title }}</div>
+                  <div v-if="item.subtitle" class="suggest-sub">
+                    {{ item.subtitle }}
+                  </div>
+                </div>
+                <span v-if="item.kind === 'song'" class="suggest-badge"
+                  >播放</span
+                >
+              </div>
+            </div>
+            <div
+              v-if="suggestLoading && suggestGroups.length === 0"
+              class="suggest-empty"
+            >
+              搜索联想中…
+            </div>
+          </div>
+        </transition>
       </div>
       <div class="navigation-links">
         <router-link
           to="/"
+          title="主页"
           :class="{ active: $route.name === 'home' }"
-          @mousedown.left.prevent.stop="navigatePrimary('/')"
-          @click.prevent="navigatePrimary('/')"
-          >{{ $t('nav.home') }}</router-link
         >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="m16.5 7.5-3 6-6 3 3-6z" />
+          </svg>
+          <span>{{ settings.lang === 'zh-CN' ? '主页' : $t('nav.home') }}</span>
+        </router-link>
         <router-link
-          to="/explore"
-          :class="{ active: $route.name === 'explore' }"
-          @mousedown.left.prevent.stop="navigatePrimary('/explore')"
-          @click.prevent="navigatePrimary('/explore')"
-          >{{ $t('nav.explore') }}</router-link
+          to="/daily/songs"
+          title="每日推荐"
+          :class="{ active: $route.name === 'dailySongs' }"
         >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="6" width="18" height="14" rx="2" />
+            <path d="M7.5 4v4m9-4v4M3 11h18" />
+            <circle cx="12" cy="15.5" r="1.2" fill="currentColor" />
+          </svg>
+          <span>每日推荐</span>
+        </router-link>
+        <button title="歌曲漫游" @click="startRoam">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M6 8.5c-4.7 0-4.7 7 0 7s7.6-7 12-7 4.7 7 0 7-7.6-7-12-7z"
+            />
+          </svg>
+          <span>歌曲漫游</span>
+        </button>
         <router-link
-          to="/library"
-          :class="{ active: $route.name === 'library' }"
-          @mousedown.left.prevent.stop="navigatePrimary('/library')"
-          @click.prevent="navigatePrimary('/library')"
-          >{{ $t('nav.library') }}</router-link
+          to="/library?tab=cloudDisk"
+          title="音乐云盘"
+          :class="{
+            active:
+              $route.name === 'library' && $route.query.tab === 'cloudDisk',
+          }"
         >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M7 19h11a3.8 3.8 0 0 0 .6-7.6A5.7 5.7 0 0 0 7.4 10 4.5 4.5 0 1 0 7 19Z"
+            />
+          </svg>
+          <span>音乐云盘</span>
+        </router-link>
+        <router-link
+          to="/library/liked-songs"
+          :title="$t('library.likedSongs')"
+          :class="{ active: $route.name === 'likedSongs' }"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M12 20S3.5 14.7 3.5 9a4.7 4.7 0 0 1 8.5-2.6A4.7 4.7 0 0 1 20.5 9C20.5 14.7 12 20 12 20Z"
+            />
+          </svg>
+          <span>{{ $t('library.likedSongs') }}</span>
+        </router-link>
+        <router-link
+          v-if="isTauri"
+          to="/local"
+          title="本地音乐"
+          :class="{ active: $route.name === 'local' }"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"
+            />
+          </svg>
+          <span>本地音乐</span>
+        </router-link>
       </div>
-      <div class="right-part" data-tauri-drag-region>
-        <div class="search-box">
-          <div class="container" :class="{ active: inputFocus }">
-            <svg-icon icon-class="search" />
-            <div class="input">
-              <input
-                ref="searchInput"
-                v-model="keywords"
-                type="search"
-                :placeholder="inputFocus ? '' : $t('nav.search')"
-                @input="onSearchInput"
-                @keydown.down.prevent="moveSuggestCursor(1)"
-                @keydown.up.prevent="moveSuggestCursor(-1)"
-                @keydown.enter.prevent="onSearchEnter"
-                @keydown.esc="closeSuggestions"
-                @focus="onSearchFocus"
-                @blur="onSearchBlur"
-              />
-            </div>
-          </div>
-          <transition
-            name="suggest-fade"
-            @enter="onSuggestEnter"
-            @before-leave="onSuggestBeforeLeave"
-          >
-            <div
-              v-if="showSuggestPanel"
-              ref="suggestPanel"
-              class="search-suggest-panel"
-              @mousedown.prevent
+      <div class="sidebar-playlists">
+        <section v-for="group in playlistGroups" :key="group.key">
+          <div v-if="!collapsed" class="playlist-heading">
+            <button
+              class="group-toggle"
+              :aria-expanded="expanded[group.key]"
+              @click="expanded[group.key] = !expanded[group.key]"
             >
-              <div
-                class="suggest-search-all"
-                :class="{ highlighted: suggestActiveIdx === -1 }"
-                @mouseenter="suggestActiveIdx = -1"
-                @click="doSearch"
-              >
-                <svg-icon icon-class="search" />
-                <span class="suggest-label"
-                  >搜索「<strong>{{ keywords.trim() }}</strong
-                  >」的全部结果</span
-                >
-              </div>
-              <div
-                v-for="group in suggestGroups"
-                :key="group.key"
-                class="suggest-group"
-              >
-                <div class="suggest-group-title">{{ group.label }}</div>
-                <div
-                  v-for="item in group.items"
-                  :key="`${group.key}-${item.id}`"
-                  class="suggest-item"
-                  :class="{
-                    highlighted: suggestActiveIdx === item.flatIndex,
-                  }"
-                  @mouseenter="suggestActiveIdx = item.flatIndex"
-                  @click="selectSuggestion(item)"
-                >
-                  <img
-                    v-if="item.cover"
-                    :src="item.cover"
-                    class="suggest-thumb"
-                    :class="{ round: item.kind === 'artist' }"
-                    loading="lazy"
-                  />
-                  <div class="suggest-meta">
-                    <div class="suggest-name">{{ item.title }}</div>
-                    <div v-if="item.subtitle" class="suggest-sub">
-                      {{ item.subtitle }}
-                    </div>
-                  </div>
-                  <span v-if="item.kind === 'song'" class="suggest-badge"
-                    >播放</span
-                  >
-                </div>
-              </div>
-              <div
-                v-if="suggestLoading && suggestGroups.length === 0"
-                class="suggest-empty"
-              >
-                搜索联想中…
-              </div>
-            </div>
-          </transition>
-        </div>
+              {{ group.title }} <span>({{ group.items.length }})</span>
+              <svg-icon
+                :icon-class="expanded[group.key] ? 'arrow-down' : 'arrow-right'"
+              />
+            </button>
+            <button
+              v-if="group.key === 'created' && isAccountLoggedIn"
+              title="新建歌单"
+              @click="createPlaylist"
+            >
+              <svg-icon icon-class="plus" />
+            </button>
+          </div>
+          <template v-if="expanded[group.key] || collapsed">
+            <router-link
+              v-for="list in group.items"
+              :key="list.id"
+              class="playlist-row"
+              :class="{
+                active:
+                  $route.name === 'playlist' &&
+                  String(list.id) === $route.params.id,
+              }"
+              :to="`/playlist/${list.id}`"
+              :title="list.name"
+            >
+              <img
+                v-if="list.coverImgUrl"
+                v-cached-image:small="
+                  $filters.resizeImage(list.coverImgUrl, 80)
+                "
+                loading="lazy"
+                alt=""
+              />
+              <span v-else class="cover-placeholder"
+                ><svg-icon icon-class="list"
+              /></span>
+              <span v-if="!collapsed" class="meta">
+                <span>{{ list.name }}</span>
+                <small>{{ list.trackCount ?? 0 }} 首</small>
+              </span>
+            </router-link>
+          </template>
+        </section>
+      </div>
+      <div class="user-card">
+        <button
+          class="profile"
+          :title="isLooseLoggedIn ? data.user.nickname : '登录网易云音乐'"
+          @click="isLooseLoggedIn ? showUserProfileMenu($event) : toLogin()"
+        >
+          <img
+            v-if="avatarUrl"
+            v-cached-image:small="avatarUrl"
+            class="avatar"
+            alt=""
+          />
+          <span v-else class="avatar">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="8" r="4" />
+              <path d="M4 20a8 6 0 0 1 16 0" />
+            </svg>
+          </span>
+          <span v-if="!collapsed" class="meta">
+            <strong>{{
+              isLooseLoggedIn ? data.user.nickname : '未登录'
+            }}</strong>
+            <small>{{
+              isLooseLoggedIn ? accountLabel : '点击登录网易云音乐'
+            }}</small>
+          </span>
+        </button>
         <button
           v-if="isTauri"
           class="download-nav-btn"
@@ -148,76 +297,69 @@
           "
           @click="toggleDownloadDrawer"
         >
-          <svg-icon icon-class="arrow-down" />
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />
+          </svg>
           <span v-if="downloadActiveCount > 0" class="dl-badge">{{
             downloadActiveCount > 99 ? '99+' : downloadActiveCount
           }}</span>
         </button>
-        <img
-          class="avatar"
-          :src="avatarUrl"
-          loading="lazy"
+        <button
+          title="更多选项"
+          class="options"
+          :class="{ active: isLibraryPage || $route.name === 'explore' }"
           @click="showUserProfileMenu"
-        />
-        <!-- Win11 融合标题栏控制按钮：释放原 32px 顶栏高度，并上报最大化按钮矩形支持 Snap Layouts -->
-        <div v-if="showWin32Controls" class="win-controls" @mousedown.stop>
-          <div class="win-btn minimize" title="最小化" @click="windowMinimize">
-            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-              <path d="M0 5h10" stroke="currentColor" stroke-width="1" />
-            </svg>
-          </div>
-          <div
-            ref="maxBtn"
-            class="win-btn max-restore"
-            :title="isMaximized ? '向下还原' : '最大化'"
-            @click="windowMaxRestore"
-          >
-            <svg
-              v-if="isMaximized"
-              width="10"
-              height="10"
-              viewBox="0 0 10 10"
-              aria-hidden="true"
-            >
-              <path
-                d="M2.5 2.5v-2h7v7h-2M0.5 2.5h7v7h-7z"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1"
-              />
-            </svg>
-            <svg
-              v-else
-              width="10"
-              height="10"
-              viewBox="0 0 10 10"
-              aria-hidden="true"
-            >
-              <rect
-                x="0.5"
-                y="0.5"
-                width="9"
-                height="9"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1"
-              />
-            </svg>
-          </div>
-          <div class="win-btn close" title="关闭" @click="windowClose">
-            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-              <path
-                d="M0.5 0.5l9 9M9.5 0.5l-9 9"
-                stroke="currentColor"
-                stroke-width="1"
-              />
-            </svg>
-          </div>
-        </div>
+        >
+          <svg-icon icon-class="more" />
+        </button>
       </div>
     </nav>
-
+    <div class="titlebar" data-tauri-drag-region @dblclick="onNavDblClick">
+      <div class="win-controls" @mousedown.stop>
+        <button class="win-btn settings-btn" title="设置" @click="toSettings">
+          <svg-icon icon-class="settings" />
+        </button>
+        <button
+          v-if="!showWin32Controls || isFullscreen"
+          class="win-btn fullscreen-button"
+          :title="isFullscreen ? '退出全屏 (F11)' : '全屏 (F11)'"
+          @click="toggleFullscreen"
+        >
+          <svg-icon
+            :icon-class="isFullscreen ? 'fullscreen-exit' : 'fullscreen'"
+          />
+        </button>
+        <WindowButtons
+          v-else
+          :active="!lyricsOverlayActive && $route.name !== 'lastfmCallback'"
+        />
+      </div>
+    </div>
     <ContextMenu ref="userProfileMenu">
+      <div
+        class="item"
+        :class="{ selected: $route.name === 'explore' }"
+        @click="navigatePrimary('/explore')"
+      >
+        <svg-icon icon-class="fm" />{{ $t('nav.explore') }}
+      </div>
+      <div
+        class="item"
+        :class="{ selected: isLibraryPage }"
+        @click="navigatePrimary('/library')"
+      >
+        <svg-icon icon-class="list" />{{ $t('nav.library') }}
+      </div>
+      <div class="item" @click="toggleFullscreen">
+        <svg-icon
+          :icon-class="isFullscreen ? 'fullscreen-exit' : 'fullscreen'"
+        />
+        {{ isFullscreen ? '退出全屏' : '全屏' }}
+      </div>
+      <div class="item" @click="go('forward')">
+        <svg-icon icon-class="arrow-right" />前进
+      </div>
+      <hr />
       <div class="item" @click="toSettings">
         <svg-icon icon-class="settings" />
         {{ $t('library.userProfileMenu.settings') }}
@@ -242,8 +384,9 @@
 <script>
 import { markRaw } from 'vue';
 import { mapState } from 'vuex';
-import { isLooseLoggedIn, doLogout } from '@/utils/auth';
+import { isAccountLoggedIn, isLooseLoggedIn, doLogout } from '@/utils/auth';
 import { searchSuggest } from '@/api/others';
+import { qqSearchTerm, searchQQTracks } from '@/utils/qqMusic';
 import {
   observeBackdropCutout,
   unobserveBackdropCutout,
@@ -254,27 +397,25 @@ import {
   toggleFullscreen as toggleAppFullscreen,
 } from '@/utils/fullscreen';
 import { mobileState, isAndroidEnv } from '@/utils/mobile';
+import { vCachedImage } from '@/utils/imageCache';
 
 import ContextMenu from '@/components/ContextMenu.vue';
-import ButtonIcon from '@/components/ButtonIcon.vue';
-
-const electron =
-  process.env.IS_ELECTRON === true ? window.require('electron') : null;
-const ipcRenderer =
-  process.env.IS_ELECTRON === true ? electron.ipcRenderer : null;
+import WindowButtons, {
+  toggleMaximize,
+} from '@/components/cirrus/WindowButtons.vue';
 
 export default {
   name: 'Navbar',
+  directives: { cachedImage: vCachedImage },
   components: {
-    ButtonIcon,
     ContextMenu,
+    WindowButtons,
   },
   data() {
     return {
+      expanded: { created: true, collected: true },
       inputFocus: false,
       keywords: '',
-      enableWin32Titlebar: false,
-      isMaximized: false,
       suggestOpen: false,
       suggestLoading: false,
       suggestResult: null,
@@ -282,22 +423,65 @@ export default {
       suggestTimer: null,
       suggestSeq: 0,
       suggestCache: markRaw(new Map()),
-      maxRectRaf: 0,
-      maxRectTimer: null,
-      cachedMaxRect: null,
-      maxRectDirty: true,
     };
   },
   computed: {
     ...mapState([
       'settings',
+      'liked',
       'data',
-      'showLyrics',
       'lyricsOverlayActive',
       'player',
       'showDownloadDrawer',
       'downloadState',
     ]),
+    collapsed: {
+      get() {
+        return Boolean(this.settings.sidebarCollapsed);
+      },
+      set(value) {
+        this.$store.commit('updateSettings', {
+          key: 'sidebarCollapsed',
+          value,
+        });
+      },
+    },
+    isAccountLoggedIn() {
+      return this.data.loginMode === 'account' && isAccountLoggedIn();
+    },
+    isLibraryPage() {
+      return (
+        this.$route.name === 'library' && this.$route.query.tab !== 'cloudDisk'
+      );
+    },
+    accountLabel() {
+      if (!this.isAccountLoggedIn) return '网易云音乐 · 只读';
+      return this.data.user.vipType
+        ? '黑胶 VIP · 已登录'
+        : '网易云音乐 · 已登录';
+    },
+    playlistGroups() {
+      if (!this.isLooseLoggedIn) return [];
+      const created = [];
+      const collected = [];
+      for (const list of this.liked.playlists) {
+        const owner = list.creator?.userId ?? list.userId;
+        if (owner === this.data.user.userId) created.push(list);
+        else collected.push(list);
+      }
+      return [
+        {
+          key: 'created',
+          title: this.$t('contextMenu.minePlaylists'),
+          items: created,
+        },
+        {
+          key: 'collected',
+          title: this.$t('contextMenu.likedPlaylists'),
+          items: collected,
+        },
+      ];
+    },
     isTauri() {
       return process.env.IS_TAURI === true;
     },
@@ -319,7 +503,7 @@ export default {
         id: s.id,
         title: s.name || '',
         subtitle: (s.artists || s.ar || []).map(a => a.name).join(' / '),
-        cover: '',
+        cover: s.source === 'qq' ? s.al?.picUrl : '',
       }));
       const artists = (res.artists || []).slice(0, 3).map(a => ({
         kind: 'artist',
@@ -348,7 +532,11 @@ export default {
           ? `${String(p.coverImgUrl).replace(/^http:/, 'https:')}?param=64y64`
           : '',
       }));
-      pushGroup('songs', '单曲', songs);
+      pushGroup(
+        'songs',
+        qqSearchTerm(this.keywords) === null ? '单曲' : 'QQ 音乐',
+        songs
+      );
       pushGroup('artists', '歌手', artists);
       pushGroup('albums', '专辑', albums);
       pushGroup('playlists', '歌单', playlists);
@@ -371,7 +559,12 @@ export default {
       return mobileState.isMobile;
     },
     showWin32Controls() {
-      return this.enableWin32Titlebar && !this.isMobile && !isAndroidEnv();
+      return (
+        this.isTauri &&
+        process.platform === 'win32' &&
+        !this.isMobile &&
+        !isAndroidEnv()
+      );
     },
     isLooseLoggedIn() {
       void this.data?.loginMode;
@@ -380,78 +573,25 @@ export default {
     avatarUrl() {
       return this.data?.user?.avatarUrl && this.isLooseLoggedIn
         ? `${this.data?.user?.avatarUrl.replace(/^http:/, 'https:')}?param=80y80`
-        : 'https://s4.music.126.net/style/web2/img/default/default_avatar.jpg?param=80y80';
+        : '';
     },
   },
   watch: {
-    lyricsOverlayActive(active) {
-      if (this.maxRectTimer) {
-        clearTimeout(this.maxRectTimer);
-        this.maxRectTimer = null;
-      }
-      if (active) {
-        // 打开歌词页时直接清零最大化热区，无需触发布局测量
-        this.syncMaxButtonRect();
-      } else if (
-        this.enableWin32Titlebar &&
-        ipcRenderer &&
-        !this.maxRectDirty &&
-        this.cachedMaxRect &&
-        !this.showLyrics &&
-        !document.fullscreenElement &&
-        !this.isFullscreen
-      ) {
-        // 窗口未改变尺寸时直接复用缓存热区，免除 getBoundingClientRect 重排
-        ipcRenderer.send('setMaxButtonRect', ...this.cachedMaxRect);
-      } else {
-        // 歌词页完全收起后再按需测按钮矩形，动画期间零布局查询
-        requestAnimationFrame(() => this.syncMaxButtonRect());
-      }
-    },
-    isFullscreen() {
-      this.maxRectDirty = true;
-      requestAnimationFrame(() => this.syncMaxButtonRect());
+    collapsed: {
+      immediate: true,
+      handler(collapsed) {
+        const root = document.documentElement;
+        root.style.setProperty('--pt-rail', collapsed ? '78px' : '262px');
+        root.dataset.sidebar = collapsed ? 'collapsed' : 'expanded';
+      },
     },
   },
   created() {
     initFullscreenSync();
-    if (process.platform === 'win32' && !isAndroidEnv()) {
-      this.enableWin32Titlebar = true;
-      this._unlistenMaximized = ipcRenderer?.on('isMaximized', (_, value) => {
-        this.isMaximized = value;
-        this.maxRectDirty = true;
-        this.$nextTick(() => this.syncMaxButtonRect());
-      });
-    }
-  },
-  mounted() {
-    if (this.enableWin32Titlebar) {
-      this.$nextTick(() => this.syncMaxButtonRect());
-      window.addEventListener('resize', this.scheduleSyncMaxButtonRect, {
-        passive: true,
-      });
-      document.addEventListener(
-        'fullscreenchange',
-        this.scheduleSyncMaxButtonRect
-      );
-    }
   },
   beforeUnmount() {
-    this._unlistenMaximized?.();
-    this._unlistenMaximized = null;
-    window.removeEventListener('resize', this.scheduleSyncMaxButtonRect);
-    document.removeEventListener(
-      'fullscreenchange',
-      this.scheduleSyncMaxButtonRect
-    );
-    if (this.maxRectRaf) {
-      cancelAnimationFrame(this.maxRectRaf);
-      this.maxRectRaf = 0;
-    }
-    if (this.maxRectTimer) {
-      clearTimeout(this.maxRectTimer);
-      this.maxRectTimer = null;
-    }
+    document.documentElement.style.removeProperty('--pt-rail');
+    delete document.documentElement.dataset.sidebar;
     if (this.suggestTimer) {
       clearTimeout(this.suggestTimer);
       this.suggestTimer = null;
@@ -459,72 +599,29 @@ export default {
     unobserveBackdropCutout('search-suggest');
   },
   methods: {
-    scheduleSyncMaxButtonRect() {
-      this.maxRectDirty = true;
-      if (
-        document.hidden ||
-        window.innerWidth <= 0 ||
-        window.innerHeight <= 0
-      ) {
-        return;
-      }
-      if (this.maxRectRaf) return;
-      this.maxRectRaf = requestAnimationFrame(() => {
-        this.maxRectRaf = 0;
-        this.syncMaxButtonRect();
-      });
-    },
-    syncMaxButtonRect() {
-      if (!this.enableWin32Titlebar || !ipcRenderer) return;
-      if (
-        document.hidden ||
-        window.innerWidth <= 0 ||
-        window.innerHeight <= 0
-      ) {
-        return;
-      }
-      const btn = this.$refs.maxBtn;
-      if (
-        !btn ||
-        this.showLyrics ||
-        document.fullscreenElement ||
-        this.isFullscreen
-      ) {
-        ipcRenderer.send('setMaxButtonRect', 0, 0, 0, 0);
-        return;
-      }
-      const r = btn.getBoundingClientRect();
-      const dpr = window.devicePixelRatio || 1;
-      const rect = [
-        Math.round(r.left * dpr),
-        Math.round(r.top * dpr),
-        Math.round(r.width * dpr),
-        Math.round(r.height * dpr),
-      ];
-      this.cachedMaxRect = rect;
-      this.maxRectDirty = false;
-      ipcRenderer.send('setMaxButtonRect', ...rect);
-    },
     onNavDblClick(e) {
-      if (!this.enableWin32Titlebar) return;
+      if (!this.showWin32Controls) return;
       if (e.target.closest('button, a, input, .avatar, .win-controls')) return;
-      this.windowMaxRestore();
+      toggleMaximize();
     },
     toggleFullscreen() {
       toggleAppFullscreen();
     },
-    windowMinimize() {
-      ipcRenderer?.send('minimize');
-    },
-    windowMaxRestore() {
-      if (this.isFullscreen) {
-        toggleAppFullscreen();
-        return;
+    startRoam() {
+      if (this.player.isPersonalFM && this.player.enabled) {
+        this.$store.commit('setShowLyrics', true);
+      } else if (this.player.personalFMTrack?.id) {
+        this.player.playPersonalFM();
+      } else {
+        this.$router.push({ name: 'explore', query: { category: '推荐歌单' } });
       }
-      ipcRenderer?.send('maximizeOrUnmaximize');
     },
-    windowClose() {
-      ipcRenderer?.send('close');
+    createPlaylist() {
+      this.$store.commit('updateModal', {
+        modalName: 'newPlaylistModal',
+        key: 'show',
+        value: true,
+      });
     },
     navigatePrimary(path) {
       if (this.$route.path === path && !Object.keys(this.$route.query).length) {
@@ -537,6 +634,7 @@ export default {
       else this.$router.go(1);
     },
     onSearchFocus() {
+      if (this.collapsed) this.collapsed = false;
       this.inputFocus = true;
       const kw = String(this.keywords || '').trim();
       if (kw) {
@@ -550,13 +648,16 @@ export default {
       this.inputFocus = false;
       this.suggestOpen = false;
       this.suggestActiveIdx = -1;
+      clearTimeout(this.suggestTimer);
+      this.suggestTimer = null;
     },
     onSearchInput() {
+      this.suggestSeq++;
       const kw = String(this.keywords || '').trim();
       this.suggestActiveIdx = -1;
+      this.suggestResult = null;
       if (!kw) {
         this.suggestOpen = false;
-        this.suggestResult = null;
         this.suggestLoading = false;
         if (this.suggestTimer) {
           clearTimeout(this.suggestTimer);
@@ -582,7 +683,12 @@ export default {
       this.suggestTimer = setTimeout(() => {
         this.suggestTimer = null;
         const seq = ++this.suggestSeq;
-        searchSuggest(kw)
+        const term = qqSearchTerm(kw);
+        const suggestions =
+          term === null
+            ? searchSuggest(kw)
+            : searchQQTracks(term, 5).then(songs => ({ result: { songs } }));
+        suggestions
           .then(res => {
             if (seq !== this.suggestSeq) return;
             const result = res?.result || null;
@@ -638,9 +744,7 @@ export default {
     },
     selectSuggestion(item) {
       if (!item) return;
-      this.suggestOpen = false;
-      this.suggestActiveIdx = -1;
-      this.$refs.searchInput?.blur();
+      this.closeSuggestions();
       if (item.kind === 'song') {
         this.player?.addTrackToPlayNext(item.id, true);
       } else if (item.kind === 'artist') {
@@ -654,14 +758,14 @@ export default {
     doSearch() {
       const kw = String(this.keywords || '').trim();
       if (!kw) return;
-      this.suggestOpen = false;
-      this.suggestActiveIdx = -1;
-      if (this.$route.name === 'search' && this.$route.params.keywords === kw) {
-        return;
-      }
+      this.closeSuggestions();
+      const sameQuery =
+        this.$route.name === 'search' && this.$route.params.keywords === kw;
       this.$router.push({
         name: 'search',
         params: { keywords: kw },
+        force: sameQuery,
+        replace: sameQuery,
       });
     },
     toggleDownloadDrawer() {
@@ -671,8 +775,8 @@ export default {
       const rect = e.currentTarget?.getBoundingClientRect?.();
       if (rect) {
         this.$refs.userProfileMenu.openMenu({
-          x: Math.round(rect.left),
-          y: Math.round(rect.bottom + 8),
+          x: this.collapsed ? Math.round(rect.right + 8) : 30,
+          y: Math.round(rect.top - 320),
           preventDefault() {},
         });
       } else {
@@ -702,169 +806,336 @@ export default {
 </script>
 
 <style lang="scss" scoped>
-nav {
-  position: fixed;
-  top: 0;
-  right: 0;
-  left: 0;
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  align-items: center;
-  height: 64px;
-  padding: 0;
-  background-color: var(--color-navbar-bg);
-  border-bottom: 1px solid rgba(128, 128, 128, 0.08);
-  z-index: 100;
-  -webkit-app-region: drag;
+.context-menu .menu .item.selected {
+  color: var(--color-primary);
+  background: var(--color-primary-bg-for-transparent);
 }
 
-nav.has-win-controls .right-part {
-  padding-right: 0;
-}
-
+.sidebar-nav,
 .win-controls {
-  display: flex;
-  align-items: center;
-  height: 64px;
-  margin-left: 14px;
-  -webkit-app-region: no-drag;
-  --hover: rgba(128, 128, 128, 0.16);
-  --active: rgba(128, 128, 128, 0.28);
+  color: var(--color-text);
+  box-sizing: border-box;
+  user-select: none;
+  background: var(--pt-glass);
+  border: 1px solid var(--pt-edge);
+  box-shadow:
+    inset 0 1px 0 #ffffff40,
+    0 4px 20px #1314200d;
+  backdrop-filter: blur(var(--pt-blur)) saturate(142%);
 
-  .win-btn {
-    width: 46px;
-    height: 100%;
+  button {
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 14px;
-    color: var(--color-text);
-    transition: background 0.12s;
-    user-select: none;
-
-    &:hover {
-      background: var(--hover);
-    }
-    &:active {
-      background: var(--active);
-    }
-    &.close {
-      &:hover {
-        background: #c42b1c;
-        color: #ffffff;
-      }
-      &:active {
-        background: #a52417;
-        color: #ffffff;
-      }
-    }
-  }
-}
-
-.fullscreen-button {
-  position: absolute;
-  left: 18px;
-  top: 50%;
-  transform: translateY(-50%);
-  -webkit-app-region: no-drag;
-  .svg-icon {
-    height: 20px;
-    width: 20px;
-    pointer-events: none;
-  }
-}
-
-.navigation-buttons {
-  justify-self: start;
-  display: flex;
-  align-items: center;
-  padding-left: 10vw;
-  .svg-icon {
-    height: 24px;
-    width: 24px;
-  }
-  button {
+    color: inherit;
+    padding: 0;
+    border-radius: 8px;
     -webkit-app-region: no-drag;
   }
+  a:hover,
+  button:hover {
+    background: var(--color-secondary-bg-for-transparent);
+    text-decoration: none;
+  }
+  :is(a, button):focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: -2px;
+  }
 }
-@media (max-width: 1336px) {
-  .navigation-buttons {
-    padding-left: max(5vw, 68px);
+
+.sidebar-nav {
+  position: fixed;
+  inset: 14px auto 14px 14px;
+  width: calc(var(--pt-rail) - 14px);
+  z-index: 110;
+  border-radius: 22px;
+  display: flex;
+  flex-direction: column;
+  padding-top: 12px;
+  white-space: nowrap;
+  font-size: 13px;
+  svg:not(.svg-icon) {
+    width: 18px;
+    height: 18px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.75;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  height: 34px;
+  flex-shrink: 0;
+  margin: 0 10px 10px 17px;
+  gap: 2px;
+  -webkit-app-region: drag;
+  strong {
+    flex: 1;
+    margin-left: 7px;
+    font-size: 15px;
+  }
+  button {
+    width: 28px;
+    height: 28px;
+    svg:not(.svg-icon) {
+      width: 16px;
+      height: 16px;
+    }
+  }
+  .brand-mark {
+    background: var(--color-primary);
+    color: white;
+    svg:not(.svg-icon) {
+      stroke-width: 2.5;
+    }
+    &:hover {
+      background: var(--color-primary);
+      filter: brightness(1.08);
+    }
   }
 }
 
 .navigation-links {
-  justify-self: center;
-  display: flex;
-  justify-content: center;
-  text-transform: uppercase;
-  user-select: none;
-  a {
-    -webkit-app-region: no-drag;
-    font-size: 18px;
-    font-weight: 700;
-    text-decoration: none;
-    outline: none;
-    border-radius: 6px;
-    padding: 6px 10px;
-    color: var(--color-text);
-    -webkit-user-drag: none;
-    margin: {
-      right: 12px;
-      left: 12px;
-    }
-    &:hover {
-      background: var(--color-secondary-bg-for-transparent);
-    }
-    &:focus-visible {
-      box-shadow: 0 0 0 2px var(--color-primary-bg-for-transparent);
-    }
-    &:active {
-      opacity: 0.78;
-    }
-  }
-  a.active {
-    color: var(--color-primary);
+  display: grid;
+  gap: 2px;
+  margin: 12px 8px 0;
+  a,
+  button {
+    height: 38px;
+    justify-content: flex-start;
+    gap: 16px;
+    padding-left: 20px;
+    font-size: 13px;
   }
 }
-
-.search {
-  .svg-icon {
-    height: 18px;
-    width: 18px;
-  }
-}
-
-.search-box {
+.navigation-links a,
+.navigation-links button,
+.playlist-row {
   position: relative;
   display: flex;
-  justify-content: flex-end;
-  -webkit-app-region: no-drag;
+  align-items: center;
+  border-radius: 10px;
+  transition: background-color 0.18s ease;
+  &.active {
+    background-color: var(--color-secondary-bg-for-transparent);
+    &::before {
+      content: '';
+      position: absolute;
+      left: 3px;
+      width: 3px;
+      height: 18px;
+      border-radius: 2px;
+      background: var(--color-primary);
+    }
+  }
+}
 
+.sidebar-playlists {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 8px;
+  margin-top: 14px;
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    width: 0;
+  }
+  section + section {
+    margin-top: 14px;
+  }
+}
+
+.playlist-heading {
+  display: flex;
+  align-items: center;
+  margin: 0 4px 4px;
+  color: var(--pt-muted);
+  button {
+    width: 26px;
+    height: 30px;
+    font-size: 11px;
+    font-weight: 600;
+    gap: 5px;
+  }
+  .group-toggle {
+    flex: 1;
+    padding: 0 7px;
+    .svg-icon {
+      margin-left: auto;
+    }
+    span {
+      opacity: 0.75;
+    }
+  }
+}
+.playlist-row {
+  padding: 6px 10px;
+  margin: 4px 0;
+  gap: 8px;
+  img,
+  .cover-placeholder {
+    flex: none;
+    width: 32px;
+    height: 32px;
+    object-fit: cover;
+    border-radius: 7px;
+  }
+  .cover-placeholder {
+    display: grid;
+    place-items: center;
+    background: var(--color-secondary-bg);
+  }
+}
+.meta {
+  min-width: 0;
+  text-align: left;
+  line-height: 1.4;
+  > * {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  small {
+    font-size: 10.5px;
+    color: var(--pt-muted);
+  }
+}
+.user-card {
+  display: flex;
+  align-items: center;
+  border-top: 1px solid var(--pt-edge);
+  margin: 0 10px;
+  padding: 6px 0;
+  gap: 2px;
+  .profile {
+    justify-content: flex-start;
+    gap: 10px;
+    flex: 1;
+    min-width: 0;
+    height: 42px;
+    padding: 0 5px;
+    font-size: 13px;
+  }
+  .avatar {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: var(--color-secondary-bg-for-transparent);
+  }
+  .options,
+  .download-nav-btn {
+    position: relative;
+    width: 28px;
+    height: 28px;
+    font-size: 16px;
+    &.has-active,
+    &.active {
+      color: var(--color-primary);
+    }
+  }
+  .dl-badge {
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    border-radius: 8px;
+    padding: 0 4px;
+    background: var(--color-primary);
+    color: white;
+    font-size: 10px;
+    line-height: 14px;
+  }
+}
+
+.titlebar {
+  position: fixed;
+  inset: 0 0 auto var(--pt-rail);
+  height: 46px;
+  z-index: 109;
+  -webkit-app-region: drag;
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-start;
+}
+.win-controls {
+  display: flex;
+  margin: 10px 14px 0 0;
+  border-radius: 20px;
+  overflow: hidden;
+  background: var(--pt-card);
+  -webkit-app-region: no-drag;
+  .win-btn {
+    width: 32px;
+    height: 30px;
+    border-radius: 0;
+    font-size: 14px;
+    &.settings-btn {
+      width: 38px;
+      border-right: 1px solid var(--pt-edge);
+    }
+  }
+}
+.search-box {
+  position: relative;
+  z-index: 2;
+  margin: 0 12px;
   .container {
     display: flex;
     align-items: center;
-    height: 32px;
-    background: var(--color-secondary-bg-for-transparent);
-    border-radius: 8px;
-    width: clamp(140px, 14vw, 200px);
+    box-sizing: border-box;
+    height: 34px;
+    border: 1px solid var(--pt-edge);
+    background: var(--pt-card);
+    border-radius: 18px;
+    padding: 0 4px 0 13px;
+    &.active {
+      border-color: var(--color-primary);
+    }
+    button {
+      width: 26px;
+      height: 26px;
+      color: var(--pt-muted);
+      border-radius: 50%;
+    }
+    svg:not(.svg-icon) {
+      width: 14px;
+      height: 14px;
+    }
   }
-
+  .input {
+    flex: 1;
+    min-width: 0;
+  }
+  input {
+    background: none;
+    border: none;
+    padding: 0;
+    width: 100%;
+    font-size: 13px;
+    color: var(--color-text);
+    &::placeholder {
+      color: var(--pt-muted);
+    }
+  }
   .search-suggest-panel {
     position: absolute;
     top: calc(100% + 8px);
-    right: 0;
+    left: 0;
     width: 320px;
-    max-height: 440px;
+    max-height: min(440px, calc(100vh - 150px));
     overflow-y: auto;
     padding: 6px;
     border-radius: 12px;
-    background: var(--color-popup-bg, var(--color-drawer-bg));
+    background: var(--color-solid-bg);
     border: 1px solid var(--color-popup-border, rgba(128, 128, 128, 0.16));
     box-shadow:
       inset 0 1px 0 var(--color-popup-highlight, rgba(255, 255, 255, 0.45)),
       var(--color-popup-shadow, 0 12px 32px rgba(0, 0, 0, 0.18));
-    backdrop-filter: var(--popup-backdrop-filter, blur(20px) saturate(165%));
     z-index: 300;
     color: var(--color-text);
     text-align: left;
@@ -1008,114 +1279,65 @@ nav.has-win-controls .right-part {
       right: 4px;
     }
   }
-
-  input {
-    font-size: 16px;
-    border: none;
-    background: transparent;
-    width: 96%;
-    font-weight: 600;
-    margin-top: -1px;
-    color: var(--color-text);
-  }
-
-  .active {
-    background: var(--color-primary-bg-for-transparent);
-    input,
-    .svg-icon {
-      opacity: 1;
-      color: var(--color-primary);
-    }
-  }
 }
 
-[data-theme='dark'] {
+.collapsed {
+  .brand {
+    height: auto;
+    margin: 3px 0 5px;
+    flex-direction: column;
+    gap: 8px;
+    strong,
+    .collapse-btn {
+      display: none;
+    }
+  }
   .search-box {
-    .active {
-      input,
-      .svg-icon {
-        color: var(--color-text);
-      }
+    margin: 0 12px;
+    .container {
+      justify-content: center;
+      background: none;
+      border: 0;
+      padding: 0;
     }
-  }
-}
-
-.right-part {
-  justify-self: end;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  padding-right: 10vw;
-  .download-nav-btn {
-    position: relative;
-    width: 32px;
-    height: 32px;
-    margin-left: 10px;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--color-text);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    -webkit-app-region: no-drag;
-    opacity: 0.72;
-    transition:
-      background 0.16s,
-      color 0.16s,
-      opacity 0.16s;
-    .svg-icon {
-      width: 16px;
-      height: 16px;
-    }
-    &:hover,
-    &.active {
-      opacity: 1;
-      background: var(--color-secondary-bg-for-transparent);
-      color: var(--color-primary);
-    }
-    &.has-active {
-      opacity: 1;
-      color: var(--color-primary);
-    }
-    .dl-badge {
+    .input {
       position: absolute;
-      top: 1px;
-      right: 0;
-      min-width: 15px;
-      height: 15px;
-      padding: 0 4px;
-      border-radius: 999px;
-      background: var(--color-primary);
-      color: #fff;
-      font-size: 9px;
-      font-weight: 700;
-      line-height: 15px;
-      text-align: center;
-      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+      width: 1px;
+      opacity: 0;
+      pointer-events: none;
+    }
+    button {
+      width: 34px;
+      height: 34px;
+      color: var(--color-text);
+    }
+    svg:not(.svg-icon) {
+      width: 18px;
+      height: 18px;
     }
   }
-  .avatar {
-    user-select: none;
-    height: 30px;
-    margin-left: 12px;
-    vertical-align: -7px;
-    border-radius: 50%;
-    cursor: pointer;
-    -webkit-app-region: no-drag;
-    -webkit-user-drag: none;
-    &:hover {
-      filter: brightness(80%);
+  .navigation-links {
+    margin-top: 4px;
+    a,
+    button {
+      justify-content: center;
+      padding: 0;
+    }
+    span {
+      display: none;
     }
   }
-  .search-button {
-    display: none;
-    -webkit-app-region: no-drag;
+  .playlist-row {
+    padding: 6px 7px;
   }
-}
-@media (max-width: 1336px) {
-  .right-part {
-    padding-right: 5vw;
+  .user-card {
+    flex-direction: column-reverse;
+    .profile {
+      flex: none;
+    }
+    .options {
+      height: 24px;
+    }
   }
 }
 </style>

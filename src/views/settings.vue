@@ -2,20 +2,30 @@
   <div class="settings-page" @click="clickOutside">
     <aside class="settings-sidebar">
       <h2 class="sidebar-title">设置</h2>
-      <nav class="sidebar-nav">
+      <nav class="sidebar-nav" aria-label="设置分类">
         <button
           v-for="tab in navTabs"
           :key="tab.id"
           class="nav-item"
           :class="{ active: activeSection === tab.id }"
-          @click="activeSection = tab.id"
+          :aria-current="activeSection === tab.id ? 'page' : undefined"
+          @click="selectSection(tab.id)"
         >
+          <svg v-if="!isMobile" viewBox="0 0 24 24" aria-hidden="true">
+            <path :d="tab.icon" />
+          </svg>
           <span class="nav-label">{{ tab.label }}</span>
         </button>
       </nav>
     </aside>
 
-    <div class="container">
+    <div
+      ref="options"
+      class="container"
+      role="region"
+      aria-label="设置选项"
+      :tabindex="isMobile ? undefined : 0"
+    >
       <!-- 用户信息卡片 -->
       <div v-if="showUserInfo && activeSection === 'general'" class="user">
         <div class="left">
@@ -75,6 +85,12 @@
             </select>
           </div>
         </div>
+
+        <ThemePicker
+          v-if="!isMobile"
+          :selected="settings.themePreset"
+          @select="applyAppearance"
+        />
 
         <div v-if="isDesktopTauri" class="item">
           <div class="left">
@@ -250,7 +266,7 @@
         <div v-if="isDesktopTauri" class="item">
           <div class="left">
             <div class="title">开机自启动</div>
-            <div class="description">Windows 登录时自动启动 YesPlayMusic-T</div>
+            <div class="description">Windows 登录时自动启动 {{ $appName }}</div>
           </div>
           <div class="right">
             <div class="toggle">
@@ -495,14 +511,18 @@
             <div class="title">{{ $t('settings.deviceSelector') }}</div>
           </div>
           <div class="right">
-            <select v-model="outputDevice">
+            <select
+              id="output-device"
+              v-model="outputDevice"
+              :aria-label="$t('settings.deviceSelector')"
+              @focus="getAllOutputDevices"
+            >
               <option
                 v-for="device in allOutputDevices"
                 :key="device.deviceId"
                 :value="device.deviceId"
-                :selected="device.deviceId == outputDevice"
               >
-                {{ $t(device.label) }}
+                {{ device.label }}
               </option>
             </select>
           </div>
@@ -925,6 +945,50 @@
                 class="color-picker"
                 @input="updateOsdField('fontColor2', $event.target.value)"
               />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section
+        v-if="supportsPowerManagement && activeSection === 'performance'"
+        class="settings-section performance-settings"
+      >
+        <h3>性能与资源</h3>
+        <div
+          v-for="item in performanceOptions"
+          :key="item.key"
+          class="item"
+          :class="{ 'is-disabled': item.disabled }"
+        >
+          <div class="left">
+            <label class="title" :for="item.key">{{ item.title }}</label>
+            <div v-if="item.hint" class="description">{{ item.hint }}</div>
+          </div>
+          <div class="right">
+            <select
+              v-if="item.options"
+              :id="item.key"
+              :value="settings[item.key]"
+              @change="setPerformanceOption(item.key, $event.target)"
+            >
+              <option
+                v-for="option in item.options"
+                :key="option.value"
+                :value="option.value"
+              >
+                {{ option.label }}
+              </option>
+            </select>
+            <div v-else class="toggle">
+              <input
+                :id="item.key"
+                type="checkbox"
+                :checked="settings[item.key]"
+                :disabled="item.disabled"
+                @change="setPerformanceOption(item.key, $event.target)"
+              />
+              <label :for="item.key" aria-hidden="true"></label>
             </div>
           </div>
         </div>
@@ -1760,7 +1824,7 @@
             &amp;
             <a href="https://github.com/Saki201" target="_blank">Saki201</a>
           </p>
-          <p class="version">YesPlayMusic-T v{{ version }}</p>
+          <p class="version">{{ $appName }} v{{ version }}</p>
         </div>
       </section>
     </div>
@@ -1780,7 +1844,14 @@ import {
 } from '@/utils/common';
 import { countDBSize, clearDB } from '@/utils/db';
 import { EQ_BANDS, EQ_PRESETS } from '@/utils/audioEngine';
-import { isAndroidEnv, requestAndroidAudioPermission } from '@/utils/mobile';
+import { listOutputDevices } from '@/utils/audioOutput';
+import {
+  isAndroidEnv,
+  isWindowsTauri,
+  mobileState,
+  requestAndroidAudioPermission,
+} from '@/utils/mobile';
+import ThemePicker from '@/components/cirrus/ThemePicker.vue';
 import {
   refreshLxState,
   lxImportFile,
@@ -1825,6 +1896,7 @@ const APP_FONT_PRESETS = [
 
 export default {
   name: 'Settings',
+  components: { ThemePicker },
   data() {
     return {
       activeSection: 'general',
@@ -1835,7 +1907,7 @@ export default {
       allOutputDevices: [
         {
           deviceId: 'default',
-          label: 'settings.permissionRequired',
+          label: '系统默认设备',
         },
       ],
       shortcutInput: {
@@ -1845,6 +1917,7 @@ export default {
       },
       recordedShortcut: [],
       autostartEnabled: false,
+      updatingSilentAutostart: false,
       osdOpen: false,
       osdConfig: {
         fontSize: 30,
@@ -1963,21 +2036,90 @@ export default {
         }
       );
     },
+    performanceOptions() {
+      const disabled = !this.settings.smartPower;
+      return [
+        { key: 'smartPower', title: '智能低功耗模式' },
+        { key: 'fullscreenPower', title: '游戏全屏自动省电', disabled },
+        { key: 'occlusionPower', title: '窗口完全遮挡时省电', disabled },
+        {
+          key: 'animationFps',
+          title: '动画刷新率',
+          options: [
+            { value: 0, label: '跟随显示器' },
+            { value: 30, label: '30 FPS' },
+            { value: 60, label: '60 FPS' },
+            { value: 120, label: '120 FPS' },
+          ],
+        },
+        {
+          key: 'imageCachePolicy',
+          title: '图片缓存策略',
+          options: [
+            { value: 'low', label: '低内存' },
+            { value: 'balanced', label: '均衡' },
+            { value: 'high', label: '高性能' },
+          ],
+        },
+        { key: 'releaseBackgroundImages', title: '后台释放高清封面', disabled },
+        { key: 'traySuspend', title: '托盘深度休眠', disabled },
+        {
+          key: 'silentAutostart',
+          title: '开机静默启动至托盘',
+          disabled: !this.autostartEnabled || this.updatingSilentAutostart,
+          hint: this.autostartEnabled
+            ? ''
+            : '请先在「常规与外观」中开启开机自启动',
+        },
+      ];
+    },
     navTabs() {
       return [
-        { id: 'general', label: '常规与外观' },
-        { id: 'playback', label: '播放与音效' },
-        { id: 'lyrics', label: this.isAndroid ? '歌词' : '歌词与桌面歌词' },
-        { id: 'network', label: '解灰与网络' },
+        {
+          id: 'general',
+          label: '常规与外观',
+          icon: 'M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM12 17v3m-4 0h8',
+        },
+        {
+          id: 'playback',
+          label: '播放与音效',
+          icon: 'M4 10v4m4-8v12m4-15v18m4-14v10m4-7v4',
+        },
+        {
+          id: 'lyrics',
+          label: this.isAndroid ? '歌词' : '歌词与桌面歌词',
+          icon: 'M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-6l-5 3v-3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3ZM7 9h10M7 13h6',
+        },
+        {
+          id: 'network',
+          label: '解灰与网络',
+          icon: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM3 12h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18Z',
+        },
         {
           id: 'integrations',
           label: this.isAndroid ? '第三方集成' : '快捷键与集成',
+          icon: 'M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8',
         },
-        { id: 'storage', label: '下载、缓存与本地' },
-      ];
+        {
+          id: 'storage',
+          label: '下载、缓存与本地',
+          icon: 'M12 3v12m-5-5 5 5 5-5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3',
+        },
+        {
+          id: 'performance',
+          label: '性能与资源',
+          icon: 'M3 18a10 10 0 1 1 18 0H3Zm9-3 5-6M7 12l-1-1m6-3V7',
+        },
+      ].filter(tab => tab.id !== 'performance' || this.supportsPowerManagement);
+    },
+    supportsPowerManagement() {
+      return isWindowsTauri() && !this.isMobile;
     },
     isAndroid() {
       return isAndroidEnv();
+    },
+    isMobile() {
+      return mobileState.isMobile;
     },
     isElectron() {
       return process.env.IS_ELECTRON;
@@ -2061,8 +2203,7 @@ export default {
         return this.settings.appearance ?? 'auto';
       },
       set(value) {
-        this.$store.commit('updateSettings', { key: 'appearance', value });
-        changeAppearance(value);
+        this.applyAppearance(value);
       },
     },
     windowBackdrop: {
@@ -2176,6 +2317,7 @@ export default {
           key: 'enableGaplessPlayback',
           value: enabled,
         });
+        if (!enabled) this.player.clearPreloadedTrack();
         if (enabled && (Number(this.settings.crossfadeSeconds) || 0) > 0) {
           this.$store.commit('updateSettings', {
             key: 'crossfadeSeconds',
@@ -2201,6 +2343,7 @@ export default {
           value: sec,
         });
         if (sec > 0 && this.settings.enableGaplessPlayback) {
+          this.player.clearPreloadedTrack();
           this.$store.commit('updateSettings', {
             key: 'enableGaplessPlayback',
             value: false,
@@ -2314,7 +2457,7 @@ export default {
         if (deviceId === this.settings.outputDevice || deviceId === undefined)
           return;
         this.$store.commit('changeOutputDevice', deviceId);
-        this.player.setOutputDevice();
+        this.player.setOutputDevice(true);
       },
     },
     enableUnblockNeteaseMusic: {
@@ -2604,17 +2747,41 @@ export default {
     this.initSettingsView();
   },
   beforeUnmount() {
+    navigator.mediaDevices?.removeEventListener?.(
+      'devicechange',
+      this.getAllOutputDevices
+    );
     this.stopLastfmSync();
   },
   methods: {
     ...mapActions(['showToast']),
+    selectSection(id) {
+      this.activeSection = id;
+      if (!this.isMobile) this.$refs.options.scrollTop = 0;
+    },
+    applyAppearance(value, preset = '') {
+      if (this.settings.themePreset || preset) {
+        this.$store.commit('updateSettings', {
+          key: 'themePreset',
+          value: preset,
+        });
+      }
+      this.$store.commit('updateSettings', { key: 'appearance', value });
+      changeAppearance(value);
+    },
     initSettingsView() {
       const savedFont = String(this.settings.appFontFamily || '').trim();
       const isPreset = this.appFontPresets.some(p => p.value === savedFont);
       this.customFontMode = Boolean(savedFont && !isPreset);
       this.customFontInput = savedFont.replace(/^['"]|['"]$/g, '');
       this.countDBSize();
-      if (this.isDesktopElectron) this.getAllOutputDevices();
+      if (this.isDesktopElectron) {
+        this.getAllOutputDevices();
+        navigator.mediaDevices?.addEventListener?.(
+          'devicechange',
+          this.getAllOutputDevices
+        );
+      }
       if (this.isTauri) {
         if (!this.isAndroid) {
           this.loadAutostart();
@@ -2755,6 +2922,27 @@ export default {
       requestAndroidAudioPermission();
       this.showToast('已发起 Android 音频权限申请');
     },
+    async setPerformanceOption(key, input) {
+      const value = input.type === 'checkbox' ? input.checked : input.value;
+      if (key === 'silentAutostart' && value) {
+        // 让旧版本注册的自启动项也携带 --autostart，仅在用户已开启自启动后更新。
+        this.updatingSilentAutostart = true;
+        try {
+          await ipcRenderer.invoke('setAutostart', true);
+        } catch (err) {
+          input.checked = this.settings[key];
+          this.showToast(`静默启动设置失败：${err}`);
+          this.loadAutostart();
+          return;
+        } finally {
+          this.updatingSilentAutostart = false;
+        }
+      }
+      this.$store.commit('updateSettings', {
+        key,
+        value: key === 'animationFps' ? Number(value) : value,
+      });
+    },
     loadAutostart() {
       ipcRenderer
         ?.invoke('getAutostart')
@@ -2888,20 +3076,11 @@ export default {
         this.showToast(`扫描失败：${e}`);
       }
     },
-    getAllOutputDevices() {
-      navigator.mediaDevices.enumerateDevices().then(devices => {
-        this.allOutputDevices = devices.filter(
-          device => device.kind == 'audiooutput'
-        );
-        if (!(
-          this.allOutputDevices.length > 0 &&
-          this.allOutputDevices[0].label !== ''
-        )) {
-          this.allOutputDevices = [
-            { deviceId: 'default', label: 'settings.permissionRequired' },
-          ];
-        }
-      });
+    async getAllOutputDevices() {
+      const request = Symbol();
+      this._deviceRequest = request;
+      const devices = await listOutputDevices(this.settings.outputDevice);
+      if (request === this._deviceRequest) this.allOutputDevices = devices;
     },
     logout() {
       doLogout();
@@ -3949,6 +4128,173 @@ input.text-input {
     }
     .nav-item {
       width: auto;
+    }
+  }
+}
+
+html[data-mobile='false'] {
+  .settings-page {
+    box-sizing: border-box;
+    height: 100%;
+    margin: 0;
+    gap: 0;
+    overflow: clip;
+    flex-direction: row;
+    align-items: stretch;
+    justify-content: flex-start;
+    border: 1px solid var(--pt-edge);
+    border-radius: 22px;
+    background: var(--pt-glass);
+    box-shadow:
+      inset 0 1px 0 #ffffff40,
+      0 4px 20px #1314200d;
+    backdrop-filter: blur(var(--pt-blur)) saturate(142%);
+
+    .settings-sidebar {
+      position: static;
+      width: clamp(180px, 16vw, 210px);
+      padding: 22px 12px 12px;
+      box-sizing: border-box;
+      border-right: 1px solid var(--pt-edge);
+      overflow-y: auto;
+      scrollbar-width: thin;
+    }
+
+    .sidebar-title {
+      font-size: 22px;
+      margin: 0 0 20px 12px;
+    }
+
+    .sidebar-nav {
+      flex-flow: column nowrap;
+      gap: 4px;
+    }
+
+    .nav-item {
+      display: flex;
+      width: 100%;
+      align-items: center;
+      padding: 11px 10px;
+      gap: 9px;
+      font-size: 14px;
+      font-weight: 500;
+      white-space: nowrap;
+
+      svg {
+        flex: none;
+        width: 18px;
+        height: 18px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.75;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      &.active {
+        font-weight: 600;
+      }
+    }
+
+    .container {
+      min-height: 0;
+      max-width: none;
+      box-sizing: border-box;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      scrollbar-gutter: stable;
+      scrollbar-width: thin;
+      scrollbar-color: rgb(128 128 135 / 46%) transparent;
+      padding: 8px clamp(20px, 3vw, 44px) 4px;
+      margin: 14px 6px 14px 0;
+    }
+
+    .user,
+    .settings-section {
+      max-width: 860px;
+      margin-inline: auto;
+      box-sizing: border-box;
+    }
+
+    .settings-section h3:first-of-type {
+      margin-top: 0;
+    }
+
+    .performance-settings {
+      .is-disabled {
+        .title,
+        .toggle {
+          opacity: 0.5;
+        }
+      }
+      select {
+        min-width: 136px;
+      }
+      input:focus-visible + label {
+        outline: 2px solid var(--color-primary);
+        outline-offset: 3px;
+      }
+    }
+
+    .nav-item:focus-visible,
+    .container:focus-visible {
+      outline: 2px solid var(--color-primary);
+      outline-offset: -2px;
+    }
+  }
+  #shortcut-table {
+    .row {
+      display: grid;
+      grid-template-columns: 1fr 1.2fr 1.2fr;
+    }
+    .row .col,
+    .keyboard-input {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .keyboard-input {
+      width: 100%;
+    }
+  }
+
+  @container settings (max-width: 742px) {
+    .settings-page {
+      flex-direction: column;
+
+      .settings-sidebar {
+        width: 100%;
+        border-right: 0;
+        border-bottom: 1px solid var(--pt-edge);
+        padding: 10px;
+      }
+
+      .sidebar-title {
+        display: none;
+      }
+
+      .sidebar-nav {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+
+        &:has(> :nth-child(7)) {
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+          .nav-item {
+            font-size: 12px;
+            gap: 4px;
+          }
+        }
+      }
+
+      .nav-item {
+        justify-content: center;
+        gap: 6px;
+        padding: 8px 4px;
+        font-size: 13px;
+      }
+
+      .container {
+        margin-block: 8px;
+        padding-inline: 16px;
+      }
     }
   }
 }

@@ -105,7 +105,11 @@
       <div
         v-show="mode !== 'qrCode'"
         class="notice"
-        v-html="isElectron ? $t('login.noticeElectron') : $t('login.notice')"
+        v-html="
+          $t(isElectron ? 'login.noticeElectron' : 'login.notice', {
+            appName: $appName,
+          })
+        "
       ></div>
     </div>
   </div>

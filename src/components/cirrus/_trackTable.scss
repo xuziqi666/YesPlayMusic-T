@@ -1,0 +1,90 @@
+.pt-tracks {
+  container-type: inline-size;
+  max-width: 1320px;
+  margin: 0 auto;
+  color: var(--color-text);
+  --track-columns: 48px 46px minmax(0, 38fr) minmax(0, 23fr) minmax(0, 23fr)
+    72px 62px;
+
+  .empty {
+    margin: 40px 0;
+    color: var(--pt-muted);
+    text-align: center;
+    font-size: 14px;
+  }
+  :deep(.track.playlist) {
+    display: grid;
+    grid-template-columns: var(--track-columns);
+    padding: 0 12px;
+    align-items: center;
+
+    &:not(.selecting)::before {
+      content: attr(data-track-no);
+      color: var(--pt-muted);
+      font-size: 12px;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+    &.playing:not(.selecting)::before {
+      color: var(--color-primary);
+    }
+    &.hover-enabled:not(.selecting):hover::before {
+      content: '▶';
+      color: var(--color-primary);
+    }
+    .select-col {
+      margin: 0;
+    }
+    .cover-box {
+      width: 36px;
+      height: 36px;
+      margin-right: 0;
+      border: 0;
+      background: var(--pt-glass);
+    }
+    .title-and-artist,
+    .title-and-artist .container {
+      display: contents;
+    }
+    .title-and-artist > div:last-child {
+      display: none;
+    }
+    .title,
+    .artist,
+    .album {
+      display: block;
+      min-width: 0;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      overflow: hidden;
+      padding-right: 14px;
+      margin-top: 0;
+      font-size: 13px;
+    }
+    .title {
+      font-size: 14px;
+      font-weight: 500;
+    }
+    .actions {
+      width: auto;
+    }
+    .time {
+      width: auto;
+      margin-right: 0;
+      font-size: 13px;
+    }
+    .count {
+      display: none;
+    }
+  }
+}
+
+@container (max-width: 610px) {
+  .pt-tracks :deep(.columns),
+  .pt-tracks :deep(.track.playlist) {
+    --track-columns: 36px 44px minmax(0, 1.65fr) minmax(0, 1fr) 36px 54px;
+  }
+  .pt-tracks :deep(.track.playlist .album) {
+    display: none;
+  }
+}

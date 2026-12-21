@@ -3,6 +3,51 @@
 version = 4
 
 [[package]]
+name = "Cirrus"
+version = "1.4.8"
+dependencies = [
+ "aes",
+ "axum",
+ "base64 0.22.1",
+ "cbc",
+ "discord-rich-presence",
+ "ecb",
+ "flate2",
+ "futures-core",
+ "hex",
+ "image",
+ "libloading 0.8.9",
+ "lofty",
+ "md-5",
+ "mime_guess",
+ "ncm-api-rs",
+ "rand 0.8.6",
+ "reqwest 0.12.28",
+ "rquickjs",
+ "rsa",
+ "rust-embed",
+ "rustix",
+ "semver",
+ "serde",
+ "serde_json",
+ "souvlaki",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-autostart",
+ "tauri-plugin-dialog",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
+ "tauri-plugin-window-state",
+ "tokio",
+ "url",
+ "walkdir",
+ "webview2-com",
+ "windows 0.58.0",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6439,50 +6484,6 @@ name = "xkeysym"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
-
-[[package]]
-name = "yesplaymusic-t"
-version = "1.4.7"
-dependencies = [
- "aes",
- "axum",
- "base64 0.22.1",
- "cbc",
- "discord-rich-presence",
- "ecb",
- "flate2",
- "futures-core",
- "hex",
- "image",
- "lofty",
- "md-5",
- "mime_guess",
- "ncm-api-rs",
- "rand 0.8.6",
- "reqwest 0.12.28",
- "rquickjs",
- "rsa",
- "rust-embed",
- "rustix",
- "semver",
- "serde",
- "serde_json",
- "souvlaki",
- "tauri",
- "tauri-build",
- "tauri-plugin-autostart",
- "tauri-plugin-dialog",
- "tauri-plugin-global-shortcut",
- "tauri-plugin-opener",
- "tauri-plugin-single-instance",
- "tauri-plugin-window-state",
- "tokio",
- "url",
- "walkdir",
- "webview2-com",
- "windows 0.58.0",
- "windows-core 0.62.2",
-]
 
 [[package]]
 name = "yoke"

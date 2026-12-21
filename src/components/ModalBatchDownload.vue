@@ -304,7 +304,7 @@ export default {
       );
     },
     previewPath() {
-      const root = this.downloadState?.effectiveDir || '音乐/YesPlayMusic-T';
+      const root = this.downloadState?.effectiveDir || `音乐/${this.$appName}`;
       if (this.selectedFolderMode === 'flat') return root;
       if (this.selectedFolderMode === 'artist_album') {
         return `${root}/<歌手>/<专辑>/`;

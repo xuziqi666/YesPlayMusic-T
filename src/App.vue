@@ -1,9 +1,11 @@
 <template>
   <div
     id="app"
+    :data-power="stopPower ? power.level : undefined"
+    :inert="restoringPlayback"
     :class="{
       'user-select-none': userSelectNone,
-      'has-player': enablePlayer && showPlayer,
+      'has-player': showPlayer && (!isMobile || enablePlayer),
     }"
   >
     <div
@@ -19,6 +21,10 @@
       ></div>
       <div class="app-bg-veil"></div>
     </div>
+    <CoverBackdrop
+      v-else-if="!isMobile"
+      :track="enablePlayer ? player.currentTrack : null"
+    />
     <Scrollbar
       v-if="!isMobile"
       ref="scrollbar"
@@ -39,7 +45,7 @@
       <div
         v-if="visitedTabs.home"
         ref="scrollerHome"
-        class="tab-scroller primary-tab-pane"
+        class="tab-scroller primary-tab-pane home-pane"
         :class="[$route.name === 'home' ? 'is-active' : 'is-inactive']"
         :inert="$route.name !== 'home'"
         @scroll="handleScroll"
@@ -72,14 +78,17 @@
       <div
         ref="scrollerSecondary"
         class="tab-scroller secondary-route-pane"
-        :class="[!isPrimaryRoute ? 'is-active' : 'is-inactive']"
+        :class="{
+          'is-active': !isPrimaryRoute,
+          'is-inactive': isPrimaryRoute,
+          'settings-pane': !isMobile && $route.name === 'settings',
+          'player-pinned': !isMobile && settings.playerBarPinned !== false,
+        }"
         @scroll="handleScroll"
       >
         <router-view v-slot="{ Component, route }">
           <keep-alive
-            :include="
-              isMobile ? mobileKeepAliveComponents : keepAliveComponents
-            "
+            :include="isMobile ? mobileKeepAliveComponents : cachedDesktopPages"
             :max="isMobile ? 1 : 6"
           >
             <component
@@ -92,7 +101,7 @@
     </main>
     <transition name="slide-up">
       <Player
-        v-if="enablePlayer && !isMobile"
+        v-if="!isMobile && $route.name !== 'lastfmCallback'"
         v-show="showPlayer"
         ref="player"
       />
@@ -115,19 +124,29 @@
     <transition v-if="enablePlayer && isMobile" name="slide-up">
       <MobileLyrics v-if="lyricsMounted" v-show="showLyrics" />
     </transition>
-    <Lyrics v-if="enablePlayer && !isMobile && lyricsMounted" />
+    <Lyrics
+      v-if="enablePlayer && !isMobile && lyricsMounted"
+      :desktop-lyric-on="Boolean($refs.player?.desktopLyricOn)"
+      @toggle-desktop-lyric="$refs.player?.toggleDesktopLyric()"
+    />
   </div>
 </template>
 
 <script>
 import { defineAsyncComponent } from 'vue';
+import {
+  observeDesktopPower,
+  powerState,
+  runForegroundCommand,
+} from '@/utils/powerState';
 import Toast from './components/Toast.vue';
+import CoverBackdrop from './components/cirrus/CoverBackdrop.vue';
 import { initLxAndDownloadBridge } from '@/utils/downloadClient';
 import { ipcRenderer } from '@/utils/ipcRenderer';
 import { isAccountLoggedIn, isLooseLoggedIn } from '@/utils/auth';
-import { setBackdropMaskHost } from '@/utils/backdropMask';
+import { refreshBackdropMask, setBackdropMaskHost } from '@/utils/backdropMask';
 import { getBlurredImage } from '@/utils/blurImage';
-import { mobileState, setMobileHeader } from '@/utils/mobile';
+import { isWindowsTauri, mobileState, setMobileHeader } from '@/utils/mobile';
 import { mapState } from 'vuex';
 
 import {
@@ -191,6 +210,7 @@ const IMMERSIVE_MOBILE_ROUTES = new Set([
 export default {
   name: 'App',
   components: {
+    CoverBackdrop,
     Navbar,
     MobileTabBar,
     MobileTopBar,
@@ -242,8 +262,11 @@ export default {
       },
       lyricsPrewarmTimer: null,
       hiddenTrimTimer: null,
+      power: powerState,
+      stopPower: null,
       customBgBlurredUrl: '',
       customBgBlurSeq: 0,
+      customBgRequest: null,
     };
   },
   computed: {
@@ -259,7 +282,21 @@ export default {
       'batchDownloadModal',
       'modals',
     ]),
+    cachedDesktopPages() {
+      if (!this.power.trimPages) return this.keepAliveComponents;
+      const name = this.$route.matched.at(-1)?.components?.default?.name;
+      return name && this.keepAliveComponents.includes(name) ? [name] : [];
+    },
+    restoringPlayback() {
+      // 交回播放槽位之前，避免点击歌单或拖动滑块操作旧曲目。窗口级快捷键继续排队。
+      return Boolean(
+        this.stopPower &&
+        !this.power.tray &&
+        this.player.nativeBackgroundTransitioning
+      );
+    },
     isAccountLoggedIn() {
+      void this.data?.loginMode;
       return isAccountLoggedIn();
     },
     isLooseLoggedIn() {
@@ -302,6 +339,8 @@ export default {
       );
     },
     customBgKey() {
+      if (this.power.releaseImages) return '';
+      if (this.power.level >= 2) return null;
       const url = String(this.settings?.customBackgroundUrl || '').trim();
       const blur = Math.max(
         0,
@@ -314,6 +353,7 @@ export default {
       return blur <= 0 || Boolean(this.customBgBlurredUrl);
     },
     customBgImageStyle() {
+      if (this.power.releaseImages) return {};
       const url = String(this.settings?.customBackgroundUrl || '').trim();
       if (!url) return {};
       const effectiveUrl = this.customBgBlurredUrl || url;
@@ -324,6 +364,9 @@ export default {
     },
   },
   watch: {
+    'power.level'(level, previous) {
+      if (level < 2 && previous >= 2) refreshBackdropMask();
+    },
     '$route.name': {
       immediate: true,
       handler(name) {
@@ -353,16 +396,21 @@ export default {
         });
       }
     },
+    'power.trimPages'(trim) {
+      if (trim) this.releaseIdlePages();
+    },
     customBgKey: {
       immediate: true,
-      handler() {
+      handler(key) {
+        this.customBgRequest?.abort();
         const seq = ++this.customBgBlurSeq;
+        if (key === null) return;
         const url = String(this.settings?.customBackgroundUrl || '').trim();
         const rawBlur = Math.max(
           0,
           Math.min(40, Number(this.settings?.backgroundBlur ?? 8) || 0)
         );
-        if (!url || rawBlur <= 0) {
+        if (!url || rawBlur <= 0 || this.power.releaseImages) {
           this.customBgBlurredUrl = '';
           return;
         }
@@ -372,7 +420,9 @@ export default {
             rawBlur * (640 / Math.max(window.innerWidth || 1440, 1280))
           )
         );
+        this.customBgRequest = new AbortController();
         getBlurredImage(url, {
+          signal: this.customBgRequest.signal,
           size: 640,
           blur: scaledBlur,
           mode: 'wallpaper',
@@ -427,6 +477,9 @@ export default {
   created() {
     if (this.isElectron) ipcRenderer(this);
     if (this.isTauri) {
+      if (isWindowsTauri() && !this.isMobile) {
+        this.stopPower = observeDesktopPower(this.$store);
+      }
       initLxAndDownloadBridge().catch(() => {});
     }
     window.addEventListener('keydown', this.handleKeydown);
@@ -439,13 +492,20 @@ export default {
     if (!this.isMobile && !this.lyricsMounted) {
       this.lyricsPrewarmTimer = setTimeout(() => {
         this.lyricsPrewarmTimer = null;
-        if (!this.isMobile && this.enablePlayer && !this.lyricsMounted) {
+        if (
+          !this.isMobile &&
+          this.power.level < 2 &&
+          this.enablePlayer &&
+          !this.lyricsMounted
+        ) {
           this.lyricsMounted = true;
         }
       }, 1200);
     }
   },
   beforeUnmount() {
+    this.customBgRequest?.abort();
+    this.stopPower?.();
     setBackdropMaskHost(null);
     window.removeEventListener('keydown', this.handleKeydown);
     document.removeEventListener(
@@ -463,6 +523,7 @@ export default {
   },
   methods: {
     handleVisibilityChange() {
+      if (this.stopPower) return;
       if (this.hiddenTrimTimer) {
         clearTimeout(this.hiddenTrimTimer);
         this.hiddenTrimTimer = null;
@@ -473,31 +534,39 @@ export default {
       this.hiddenTrimTimer = setTimeout(() => {
         this.hiddenTrimTimer = null;
         if (!document.hidden) return;
-        const active = this.$route?.name;
-        for (const tab of ['home', 'explore', 'library']) {
-          if (tab !== active) {
-            this.visitedTabs[tab] = false;
-          }
-        }
-        if (!this.showLyrics) {
-          this.lyricsMounted = false;
-        }
+        this.releaseIdlePages();
       }, 180000);
+    },
+    releaseIdlePages() {
+      for (const tab of ['home', 'explore', 'library']) {
+        if (tab !== this.$route?.name) this.visitedTabs[tab] = false;
+      }
+      if (!this.showLyrics) this.lyricsMounted = false;
+      if (!this.isMobile) {
+        if (!this.showQueueDrawer) this.mountedOverlays.queue = false;
+        if (!this.showDownloadDrawer) this.mountedOverlays.download = false;
+      }
     },
     handleKeydown(e) {
       if (e.code === 'Space') {
         const tag = e.target?.tagName;
         if (
           tag === 'INPUT' ||
+          tag === 'BUTTON' ||
           tag === 'TEXTAREA' ||
           tag === 'SELECT' ||
           e.target?.isContentEditable
         ) {
           return false;
         }
-        if (this.$route.name === 'mv') return false;
+        if (
+          this.$route.name === 'mv' ||
+          !this.player.enabled ||
+          !this.player.currentTrack?.name
+        )
+          return false;
         e.preventDefault();
-        this.player.playOrPause();
+        if (!e.repeat) runForegroundCommand(() => this.player.playOrPause());
       }
     },
     fetchData() {
@@ -542,6 +611,16 @@ export default {
 <style lang="scss">
 #app {
   width: 100%;
+}
+
+#app[data-power] .tab-scroller.is-inactive,
+#app[data-power='2'],
+#app[data-power='3'] {
+  *,
+  *::before,
+  *::after {
+    animation-play-state: paused !important;
+  }
 }
 
 .app-bg-layer {

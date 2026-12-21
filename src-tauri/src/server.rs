@@ -274,7 +274,7 @@ async fn lastfm_callback_handler(Query(q): Query<LastfmQuery>) -> impl IntoRespo
             Html(
                 "<!doctype html><meta charset=utf-8><title>Last.fm 授权失败</title>\
                  <body style='font-family:system-ui;padding:40px;text-align:center'>\
-                 <h2>未收到授权令牌（token）</h2><p>请回到 YesPlayMusic-T 重新发起授权。</p></body>",
+                 <h2>未收到授权令牌（token）</h2><p>请回到 Cirrus 重新发起授权。</p></body>",
             ),
         );
     }
@@ -293,7 +293,7 @@ async fn lastfm_callback_handler(Query(q): Query<LastfmQuery>) -> impl IntoRespo
         Html(
             "<!doctype html><meta charset=utf-8><title>Last.fm 授权成功</title>\
              <body style='font-family:system-ui;padding:40px;text-align:center;color:#222'>\
-             <h2>Last.fm 授权成功</h2><p>已同步回 YesPlayMusic-T，现在可以安全关闭此页面。</p>\
+             <h2>Last.fm 授权成功</h2><p>已同步回 Cirrus，现在可以安全关闭此页面。</p>\
              <script>setTimeout(function(){window.close()},1500);</script></body>",
         ),
     )

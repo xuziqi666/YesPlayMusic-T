@@ -115,7 +115,7 @@ export function matchSecondaryLyrics(mainLines, secondaryLines) {
 /**
  * 解析网易云 YRC 逐字歌词，输出兼容 ParsedLyric 并附带 words: [{ t, end, txt }]
  */
-export function parseYrc(text) {
+function parseYrc(text) {
   const out = [];
   const rows = String(text || '').split(/\r?\n/);
   for (const rawLine of rows) {
@@ -263,8 +263,10 @@ export async function copyLyric(lyric) {
 }
 
 /** 仅在歌词行切换时更新 Vue 状态，逐字进度直接写入高亮行。 */
-export function createLyricProgress(vm, lineIdPrefix) {
+export function createLyricProgress(vm, lineIdPrefix, getDesktopFps) {
   let frame = 0;
+  let wakeTimer = 0;
+  let nextPaintAt = 0;
   let lastTick = -Infinity;
   let disposed = false;
   let wordLine;
@@ -328,11 +330,43 @@ export function createLyricProgress(vm, lineIdPrefix) {
     } else if (words?.length) {
       paint(index, words, progress);
     }
+    if (getDesktopFps && running()) {
+      const nextLine = lines[low]?.time ?? Infinity;
+      const word = words?.find(item => item.end > progress);
+      const nextTime = Math.min(nextLine, word?.t ?? Infinity);
+      if (nextTime <= progress) {
+        // 只在逐字扫光期间跟随显示器绘制，固定帧率按计划时间累加以免丢帧。
+        const fps = getDesktopFps();
+        const interval = fps ? 1000 / fps : 0;
+        const now = performance.now();
+        if (now - nextPaintAt >= interval) nextPaintAt = now;
+        nextPaintAt += interval;
+        const delay = nextPaintAt - now;
+        if (delay > 10) wakeTimer = setTimeout(requestFrame, delay - 5);
+        else requestFrame();
+      } else if (Number.isFinite(nextTime)) {
+        // 前奏、普通歌词和字间空白只在下一次歌词变化时校时。
+        nextPaintAt = 0;
+        const delay = Math.ceil((nextTime - progress) * 1000);
+        wakeTimer = setTimeout(requestFrame, Math.min(2147483647, delay));
+      }
+    }
+  }
+
+  function requestFrame() {
+    wakeTimer = 0;
+    if (running()) frame = requestAnimationFrame(tick);
   }
 
   function tick(now) {
     frame = 0;
     if (!running()) return;
+    if (getDesktopFps) {
+      if (now + 0.5 < nextPaintAt) requestFrame();
+      else sync();
+      return;
+    }
+    // 移动端保留原来的逐字、逐句刷新节奏。
     const hasWords = vm.lyricToShow[vm.highlightLyricIndex]?.words?.length;
     if (now - lastTick >= (hasWords ? 32 : 160)) {
       lastTick = now;
@@ -342,6 +376,9 @@ export function createLyricProgress(vm, lineIdPrefix) {
   }
 
   function stop() {
+    clearTimeout(wakeTimer);
+    wakeTimer = 0;
+    nextPaintAt = 0;
     cancelAnimationFrame(frame);
     frame = 0;
     wordLine = undefined;
@@ -350,9 +387,9 @@ export function createLyricProgress(vm, lineIdPrefix) {
   }
 
   function refresh(behavior, { forceScroll = false } = {}) {
-    if (!running()) stop();
+    if (getDesktopFps || !running()) stop();
     sync(behavior, forceScroll);
-    if (running() && !frame) {
+    if (!getDesktopFps && running() && !frame) {
       lastTick = performance.now();
       frame = requestAnimationFrame(tick);
     }

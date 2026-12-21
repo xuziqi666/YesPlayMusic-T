@@ -43,7 +43,7 @@
 
     <ContextMenu ref="cardMenu">
       <div v-if="menuItem" class="item-info">
-        <img :src="getImageUrl(menuItem)" loading="lazy" />
+        <img v-cached-image:medium="getImageUrl(menuItem)" loading="lazy" />
         <div class="info">
           <div class="title">{{ menuItem.name }}</div>
           <div class="subtitle">{{ menuTypeLabel }}</div>
@@ -83,10 +83,12 @@ import { getAlbum, likeAAlbum } from '@/api/album';
 import { followAArtist, getArtist } from '@/api/artist';
 import { isAccountLoggedIn } from '@/utils/auth';
 import { mobileState } from '@/utils/mobile';
+import { vCachedImage } from '@/utils/imageCache';
 import locale from '@/locale';
 
 export default {
   name: 'CoverRow',
+  directives: { cachedImage: vCachedImage },
   components: {
     Cover,
     ExplicitSymbol,

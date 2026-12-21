@@ -20,9 +20,25 @@ import {
   migrateTrackSourceToBlob,
 } from '@/utils/db';
 import { isAndroidEnv, mobileState, syncAndroidPlayback } from '@/utils/mobile';
+import { prewarmImage } from '@/utils/imageCache';
+import { powerState, runForegroundCommand } from '@/utils/powerState';
 import { lxResolveMusicUrl } from '@/utils/downloadClient';
-import { createAudioSlot } from '@/utils/htmlAudioSlot';
-import { markRaw } from 'vue';
+import { getQQAudio } from '@/utils/qqMusic';
+import {
+  getTrackCover,
+  isLocalTrackId,
+  isNeteaseTrack,
+  isNeteaseTrackId,
+  isQQTrackId,
+} from '@/utils/trackSource';
+import {
+  adoptLocalSlot,
+  createAudioSlot,
+  nativeRequest,
+  retireOutgoingSlot,
+} from '@/utils/nativeAudioSlot';
+import { nativeOutput, setBrowserOutput } from '@/utils/audioOutput';
+import { markRaw, shallowReactive } from 'vue';
 import { decode as base642Buffer } from '@/utils/base64';
 
 function shuffle(list) {
@@ -60,9 +76,15 @@ const MAX_CONSECUTIVE_FAILURES = 5;
 // 每首曲目独占干净 `<audio>`，在写入 src 前按需预设 crossOrigin='anonymous'，以 canplay 判定就绪。
 const isDesktopTray = () => process.env.IS_TAURI === true && !isAndroidEnv();
 
-export function isLocalTrackId(id) {
-  return typeof id === 'string' && id.startsWith('local:');
+function localBadge(track) {
+  return formatQualityBadge(
+    'local',
+    (track._bitrate || 0) * 1000,
+    normalizeExt(track._ext)
+  );
 }
+
+export { isLocalTrackId };
 
 const ONLINE_SOURCE_ORDER = {
   netease: ['netease', 'lx', 'unm'],
@@ -176,6 +198,7 @@ const excludeSaveKeys = [
   '_preloadSeq',
   '_preloadAttemptedKey',
   '_metaPrewarmKey',
+  '_metaPrewarmPromise',
   '_seekGraceUntil',
   '_lastExplicitSeekGrace',
   '_lastAndroidForcedSeekGrace',
@@ -193,12 +216,13 @@ const excludeSaveKeys = [
 ];
 
 function setTitle(track) {
+  const appName = import.meta.env.VITE_APP_NAME;
   const artistName = track?.ar?.[0]?.name || track?.artists?.[0]?.name || '';
   document.title = track?.name
     ? artistName
-      ? `${track.name} · ${artistName} - YesPlayMusic-T`
-      : `${track.name} - YesPlayMusic-T`
-    : 'YesPlayMusic-T';
+      ? `${track.name} · ${artistName} - ${appName}`
+      : `${track.name} - ${appName}`
+    : appName;
   if (isDesktopTray()) {
     ipcRenderer?.send('updateTrayTooltip', document.title);
   }
@@ -292,6 +316,7 @@ export default class {
     this._preloadSeq = 0;
     this._preloadAttemptedKey = '';
     this._metaPrewarmKey = '';
+    this._metaPrewarmPromise = null;
     this._seekGraceUntil = 0;
     this._lastExplicitSeekGrace = 0;
     this._lastAndroidForcedSeekGrace = 0;
@@ -301,6 +326,14 @@ export default class {
     this._crossfadeTriggeredId = null;
     this._gaplessTimer = null;
     this._gaplessTriggeredKey = '';
+    Object.defineProperty(this, '_background', {
+      value: shallowReactive({
+        token: '',
+        pending: null,
+        skipSlot: null,
+        timer: null,
+      }),
+    });
     this._sleepFadeOrigVolume = null;
     this._sleepTimer = {
       mode: 'off',
@@ -325,6 +358,7 @@ export default class {
       return;
     }
     this._repeatMode = mode;
+    this._invalidatePreloadIfNeeded();
   }
   get shuffle() {
     return this._shuffle;
@@ -335,12 +369,14 @@ export default class {
       console.warn('shuffle: invalid args, must be Boolean');
       return;
     }
+    const anchor = this.list[this.current] ?? this.currentTrackID;
     this._shuffle = shuffle;
     if (shuffle) {
-      this._shuffleTheList();
+      this._shuffleTheList(anchor);
     }
-    // 同步当前歌曲在列表中的下标
-    this.current = this.list.indexOf(this.currentTrackID);
+    // 插播时仍以主队列中原来的位置为锚点。
+    this.current = this.list.findIndex(id => String(id) === String(anchor));
+    this._invalidatePreloadIfNeeded();
   }
   get reversed() {
     return this._reversed;
@@ -353,6 +389,7 @@ export default class {
     }
     console.log('changing reversed to:', reversed);
     this._reversed = reversed;
+    this._invalidatePreloadIfNeeded();
   }
   get volume() {
     return this._volume;
@@ -360,6 +397,9 @@ export default class {
   set volume(volume) {
     this._volume = volume;
     this._howler?.volume(volume);
+    if (this._preloadedTrack?.howler.queued) {
+      this._preloadedTrack.howler.volume(volume);
+    }
   }
   get list() {
     return this.shuffle ? this._shuffledList : this._list;
@@ -433,7 +473,11 @@ export default class {
       Date.now() + 1200,
       this._seekGraceUntil + 1
     );
-    if (explicit) this._lastExplicitSeekGrace = this._seekGraceUntil;
+    if (explicit) {
+      this._clearGaplessTimer();
+      this._gaplessTriggeredKey = '';
+      this._lastExplicitSeekGrace = this._seekGraceUntil;
+    }
     if (this._howler) {
       const soundId = this._howler._sounds?.[0]?._id;
       if (soundId !== undefined) {
@@ -465,6 +509,7 @@ export default class {
     }
   }
   get isCurrentTrackLiked() {
+    if (!isNeteaseTrack(this.currentTrack)) return false;
     const liked = store.state.liked;
     void liked.songsRev;
     if (liked.songsSet) {
@@ -491,21 +536,215 @@ export default class {
     return this._sleepTimer;
   }
 
-  _findLocalTrack(id) {
-    if (!isLocalTrackId(id)) return null;
-    const list = store.state.localMusic?.tracks || [];
-    return list.find(t => t.id === id) || null;
+  get nativeBackground() {
+    return Boolean(this._background.token);
+  }
+  get nativeBackgroundTransitioning() {
+    return Boolean(this._background.pending);
+  }
+
+  setNativeBackground(enabled) {
+    const state = this._background;
+    if (!state.pending && enabled === this.nativeBackground) {
+      return Promise.resolve(enabled);
+    }
+    const change = async () => {
+      if (enabled === this.nativeBackground) return enabled;
+      if (enabled) return this._transferNativePlayback();
+      const snapshot = await nativeRequest({
+        op: 'release',
+        token: state.token,
+      });
+      this._restoreNativePlayback(snapshot);
+      return false;
+    };
+    const task = (state.pending || Promise.resolve())
+      .then(change, change)
+      .finally(() => {
+        if (state.pending === task) state.pending = null;
+      });
+    state.pending = task;
+    return task;
+  }
+
+  async _transferNativePlayback() {
+    const slot = this._howler;
+    const state = this._background;
+    const settings = store.state.settings;
+    const target = nativeOutput(settings.outputDevice);
+    // 仅移交完全自足的队列，依赖前端的音源、通知、上报和淡出仍由 JS 负责。
+    if (
+      !isDesktopTray() ||
+      !target ||
+      !slot?.nativeId ||
+      slot.nativeId === state.skipSlot ||
+      !this.playing ||
+      !slot.playing() ||
+      slot._fade ||
+      this.loading ||
+      this._isPersonalFM ||
+      this._outgoingHowler ||
+      this._preloadedTrack?.howler.queued ||
+      this._sleepFadeOrigVolume !== null ||
+      store.state.lastfm.key !== undefined ||
+      settings.enableDiscordRichPresence ||
+      (settings.trackChangeNotify || 'off') !== 'off' ||
+      !isLocalTrackId(this.currentTrackID) ||
+      this.current < 0 ||
+      this.current >= this.list.length ||
+      !this.list.every(isLocalTrackId) ||
+      !this._playNextList.every(isLocalTrackId)
+    ) {
+      return false;
+    }
+    const token = crypto.randomUUID();
+    this.saveSelfToLocalStorage();
+    localStorage.setItem('playerCurrentTrackTime', slot.seek());
+    localStorage.setItem('nativePlaybackToken', token);
+    state.token = token;
+    this.clearPreloadedTrack();
+    slot.suspendClock();
+    this._setIntervals();
+    const album = this._playlistSource?.type === 'album' && !this.shuffle;
+    const mode = settings.loudnessNormalization || 'off';
+    try {
+      const accepted = await nativeRequest({
+        op: 'takeover',
+        token,
+        id: slot.nativeId,
+        track: this.currentTrackID,
+        duration: slot.duration(),
+        list: [...this.list],
+        index: this.current,
+        playNext: [...this._playNextList],
+        reversed: this.reversed,
+        repeat: this.repeatMode,
+        volume: this.volume,
+        target,
+        normalization: mode === 'smart' ? (album ? 'album' : 'track') : mode,
+        preload: settings.preloadNextTrack !== false,
+        gapless: settings.enableGaplessPlayback === true,
+        crossfade: Number(settings.crossfadeSeconds) || 0,
+        sleep: { ...this._sleepTimer },
+      });
+      if (accepted === true) return true;
+    } catch (error) {
+      console.warn('[Player] 本次播放继续使用前端调度', error);
+    }
+    localStorage.removeItem('nativePlaybackToken');
+    state.token = '';
+    slot.resumeClock();
+    this._setIntervals();
+    return false;
+  }
+
+  _restoreNativePlayback(snapshot) {
+    const state = this._background;
+    const track = snapshot.currentTrack;
+    if (snapshot.token !== state.token || !track?._local) {
+      throw new Error('原生会话与播放列表不匹配');
+    }
+    const target = snapshot.target;
+    const deviceId = target.exclusive
+      ? `exclusive:${target.device}`
+      : target.device;
+    this._howler?.off();
+    this._howler = null;
+    this._applyBackgroundCursor(snapshot);
+    this._currentTrack = track;
+    this._loadedTrack = track;
+    this._seekGraceUntil = 0;
+    this._gaplessTriggeredKey = '';
+    this._crossfadeTriggeredId = null;
+    this._currentPlayContext = this._createPlayContext(track.id, track);
+    this._currentPlayContext.sourceType = 'local';
+    this._audioSourceMeta = localBadge(track);
+    const slot = adoptLocalSlot(track, snapshot, this.volume, deviceId);
+    if (store.state.settings.outputDevice !== deviceId) {
+      store.commit('changeOutputDevice', deviceId);
+    }
+    this._activateHowler(slot, { autoplay: false, adopted: true });
+    if (snapshot.standby) {
+      const next = snapshot.standby;
+      const howler = adoptLocalSlot(next.track, next, this.volume, deviceId);
+      this._preloadedTrack = markRaw({
+        trackId: next.track.id,
+        track: next.track,
+        howler,
+        contextSnapshot: { sourceType: 'local' },
+        audioSourceMeta: localBadge(next.track),
+        eqEnabled: this._isWebAudioNeeded(),
+      });
+    }
+    if (snapshot.outgoing) retireOutgoingSlot(snapshot.outgoing);
+    if (snapshot.sleepFired) this.clearSleepTimer();
+    state.token = '';
+    this._setPlaying(snapshot.playing);
+    this._setIntervals();
+    slot.resumeClock();
+    this.saveSelfToLocalStorage();
+    localStorage.setItem('playerCurrentTrackTime', this._progress);
+    localStorage.removeItem('nativePlaybackToken');
+    if (snapshot.warning) store.dispatch('showToast', snapshot.warning);
+    setTitle(snapshot.playing ? track : null);
+    this._updateMediaSessionMetaData(track);
+  }
+
+  _applyBackgroundCursor(snapshot) {
+    this.current = snapshot.index;
+    this._playNextList = this._playNextList.slice(snapshot.consumed);
+    this._progress = snapshot.progress;
+    if (Number.isFinite(snapshot.volume)) this._volume = snapshot.volume;
+  }
+
+  async _recoverNativePlayback(token) {
+    const state = this._background;
+    const seq = this._switchSeq;
+    try {
+      // 刷新页面时原生会话仍可用。重启进程后则只恢复最近的曲目和位置。
+      const snapshot = await nativeRequest({ op: 'recover', token });
+      if (snapshot?.active) {
+        state.token = token;
+        await this.setNativeBackground(false);
+        return;
+      }
+      if (seq !== this._switchSeq) return;
+      if (snapshot && this.list[snapshot.index] !== undefined) {
+        this._applyBackgroundCursor(snapshot);
+        this._currentTrack = { id: snapshot.track };
+        localStorage.setItem('playerCurrentTrackTime', this._progress);
+        this.saveSelfToLocalStorage();
+      }
+    } catch (error) {
+      console.warn('[Player] 上次播放快照不可用', error);
+    }
+    if (state.token || seq !== this._switchSeq) return;
+    localStorage.removeItem('nativePlaybackToken');
+    this._replaceCurrentTrack(this.currentTrackID, false);
   }
 
   _init() {
     this._loadSelfFromLocalStorage();
     this._howler?.volume(this.volume);
+    if (isDesktopTray()) {
+      ipcRenderer?.on('native-background-release', (_, token) => {
+        if (token !== this._background.token) return;
+        this.setNativeBackground(false).then(() => {
+          this._background.skipSlot = this._howler?.nativeId;
+        });
+      });
+    }
 
     if (this._enabled) {
-      // 恢复当前播放歌曲
-      this._replaceCurrentTrack(this.currentTrackID, false).then(() => {
-        this._howler?.seek(localStorage.getItem('playerCurrentTrackTime') ?? 0);
-      }); // update audio source and init howler
+      // 在异步加载前保存进度，避免等待曲库时被定时落盘覆盖。
+      this._progress =
+        Number(
+          localStorage.getItem('playerCurrentTrackTime') ?? this._progress
+        ) || 0;
+      const token =
+        isDesktopTray() && localStorage.getItem('nativePlaybackToken');
+      if (token) this._recoverNativePlayback(token);
+      else this._replaceCurrentTrack(this.currentTrackID, false);
       this._initMediaSession();
     }
 
@@ -531,13 +770,25 @@ export default class {
       audioEngine.suspend();
     }
     if (isDesktopTray()) {
+      this._setIntervals();
       ipcRenderer?.send('updateTrayPlayState', this._playing);
     }
   }
   _setIntervals() {
+    const state = this._background;
+    if (
+      isDesktopTray() &&
+      (this.nativeBackground ||
+        (!this._playing && this._sleepTimer.mode !== 'countdown'))
+    ) {
+      clearInterval(state.timer);
+      state.timer = null;
+      return;
+    }
+    if (state.timer != null) return;
     // 同步播放进度 + 睡眠定时倒计时 + 交叉淡入淡出检测
     let tickCount = 0;
-    setInterval(() => {
+    state.timer = setInterval(() => {
       this._tickSleepTimer();
       if (this._howler === null || !this._playing) return;
       const audioNode = this._howler?._sounds?.[0]?._node;
@@ -583,6 +834,7 @@ export default class {
     }, 1000);
   }
   _clearGaplessTimer() {
+    this._preloadedTrack?.howler.cancelQueue?.();
     if (this._gaplessTimer) {
       clearTimeout(this._gaplessTimer);
       this._gaplessTimer = null;
@@ -679,8 +931,10 @@ export default class {
       remainingSec: mins * 60,
     };
     store.commit('updateSleepTimer', { ...this._sleepTimer });
+    this._setIntervals();
   }
   setSleepTimerAfterTrack(action = 'pause') {
+    this._clearGaplessTimer();
     this._restoreSleepFadeVolume();
     this._sleepTimer = {
       mode: 'afterTrack',
@@ -689,6 +943,7 @@ export default class {
       remainingSec: 0,
     };
     store.commit('updateSleepTimer', { ...this._sleepTimer });
+    this._setIntervals();
   }
   clearSleepTimer() {
     this._restoreSleepFadeVolume();
@@ -699,6 +954,7 @@ export default class {
       remainingSec: 0,
     };
     store.commit('updateSleepTimer', { ...this._sleepTimer });
+    this._setIntervals();
   }
   _checkCrossfade() {
     if (store.state.settings?.enableGaplessPlayback === true) return;
@@ -733,6 +989,8 @@ export default class {
     if (
       store.state.settings?.enableGaplessPlayback !== true ||
       !this._playing ||
+      this._loading ||
+      this._currentPlayContext?.autoplay === false ||
       !this._howler ||
       this._isPersonalFM ||
       this._repeatMode === 'one' ||
@@ -760,6 +1018,17 @@ export default class {
       !this._isPreloadedEntryValid(this._preloadedTrack, nextId) ||
       this._preloadedTrack.howler.state() !== 'loaded'
     ) {
+      return;
+    }
+    const next = this._preloadedTrack;
+    if (this._howler.nativeId && next.howler.nativeId) {
+      if (!next.howler.queued) {
+        next.howler.setNormalization(
+          this._computeNormGainDb(next.track, next.contextSnapshot.actualLevel)
+        );
+        next.howler.volume(this.volume);
+        next.howler.queueAfter(this._howler.nativeId);
+      }
       return;
     }
     // 提前 45ms 触发零淡入切换，桥接 Chromium HTML5 Audio 起播缓冲，实现无缝衔接
@@ -795,19 +1064,41 @@ export default class {
       (store.state.settings?.loudnessNormalization || 'off') !== 'off'
     );
   }
-  _computeNormGainDb(track) {
+  _computeNormGainDb(track, level) {
     const mode = store.state.settings?.loudnessNormalization || 'off';
     if (mode === 'off') return 0;
     const isAlbumContext =
       this._playlistSource?.type === 'album' && !this._shuffle;
     const activeLevel =
-      this._audioSourceMeta?.level ||
-      this._currentPlayContext?.actualLevel ||
-      '';
+      level ??
+      (this._audioSourceMeta?.level ||
+        this._currentPlayContext?.actualLevel ||
+        '');
     return computeTrackNormalizationDb(track, mode, {
       isAlbumContext,
       activeLevel,
     });
+  }
+  _syncNativeEffects() {
+    const slot = this._howler;
+    if (!slot?.setEqualizer || slot._sounds) return false;
+    const { eqEnabled, eqGains } = store.state.settings;
+    slot.setEqualizer(
+      eqEnabled && eqGains?.length === 10 ? [...eqGains] : Array(10).fill(0)
+    );
+    slot.setNormalization(this._computeNormGainDb(this._currentTrack));
+    const next = this._preloadedTrack;
+    if (next && next.eqEnabled !== this._isWebAudioNeeded()) {
+      this.clearPreloadedTrack();
+      this._maybePreloadNextTrack();
+      return true;
+    }
+    if (next?.howler.queued) {
+      next.howler.setNormalization(
+        this._computeNormGainDb(next.track, next.contextSnapshot.actualLevel)
+      );
+    }
+    return true;
   }
   _ensureWebAudioAttachedForCurrent() {
     if (!this._howler) return;
@@ -829,6 +1120,7 @@ export default class {
         normMode,
         normGainDb
       );
+      this.setOutputDevice();
       if (this._playing) audioEngine.resume(node);
       else audioEngine.suspend();
     } else if (this.currentTrack?.id) {
@@ -845,6 +1137,7 @@ export default class {
     }
   }
   updateLoudnessNormalization(mode) {
+    if (this._syncNativeEffects()) return;
     const wasActive = audioEngine.isActive;
     const normGainDb = this._computeNormGainDb(this._currentTrack);
     audioEngine.updateNormalization(mode, normGainDb);
@@ -880,12 +1173,10 @@ export default class {
       .join(' / ');
     const album = track.al?.name || '';
     const body = album && artists ? `${artists} · ${album}` : artists || album;
-    const pic = track.al?.picUrl || '';
-    const icon = pic
-      ? pic.startsWith('/')
-        ? `${window.location.origin}${pic}`
-        : `${pic.replace(/^http:/, 'https:')}?param=128y128`
-      : undefined;
+    const pic = getTrackCover(track, 128);
+    const icon = pic.startsWith('/')
+      ? `${window.location.origin}${pic}`
+      : pic || undefined;
 
     const showNotice = () => {
       try {
@@ -893,7 +1184,7 @@ export default class {
           body,
           icon,
           silent: true,
-          tag: 'yesplaymusic-now-playing',
+          tag: 'cirrus-now-playing',
         });
         n.onclick = () => {
           ipcRenderer?.send('restoreWindow');
@@ -934,6 +1225,7 @@ export default class {
     this._playNextTrack(false, fadeMs);
   }
   updateEqualizer(enabled, gains) {
+    if (this._syncNativeEffects()) return;
     const wasActive = audioEngine.isActive;
     audioEngine.update(enabled, gains);
     const nowActive = audioEngine.isActive;
@@ -957,7 +1249,7 @@ export default class {
       if (this._reversed && this.current === 0) {
         // 倒序模式，当前歌曲是第一首，则重新播放列表最后一首
         return [this.list[this.list.length - 1], this.list.length - 1];
-      } else if (this.list.length === this.current + 1) {
+      } else if (!this._reversed && this.list.length === this.current + 1) {
         // 正序模式，当前歌曲是最后一首，则重新播放第一首
         return [this.list[0], 0];
       }
@@ -983,11 +1275,16 @@ export default class {
     // 返回 [trackID, index]
     return [this.list[next], next];
   }
-  async _shuffleTheList(firstTrackID = this.currentTrackID) {
-    let list = this._list.filter(tid => tid !== firstTrackID);
-    if (firstTrackID === 'first') list = this._list;
-    this._shuffledList = shuffle(list);
-    if (firstTrackID !== 'first') this._shuffledList.unshift(firstTrackID);
+  _shuffleTheList(firstTrackID) {
+    this._shuffledList = shuffle(this._list);
+    if (firstTrackID === 'first') return;
+    const index = this._shuffledList.findIndex(
+      id => String(id) === String(firstTrackID)
+    );
+    if (index > 0) {
+      const [first] = this._shuffledList.splice(index, 1);
+      this._shuffledList.unshift(first);
+    }
   }
   _getScrobbleSource() {
     if (this._isPersonalFM) return 'fm';
@@ -1007,7 +1304,9 @@ export default class {
   _buildScrobblePayload(track, { action, time = 0, completed = false }) {
     const totalSec = Math.max(0, Math.round((track?.dt || 0) / 1000));
     const sourceId = String(
-      this.playlistSource?.id || track?.al?.id || track?.id || ''
+      isNeteaseTrackId(this.playlistSource?.id)
+        ? this.playlistSource.id
+        : track?.al?.id || track?.id || ''
     );
     const bitrateKbps = Math.max(
       0,
@@ -1032,7 +1331,7 @@ export default class {
     };
   }
   _reportStartPlay(track) {
-    if (!track?.id || track._local || isLocalTrackId(track.id)) return;
+    if (!isNeteaseTrack(track)) return;
     if (!isAccountLoggedIn()) return;
     const key = this._getScrobbleSessionKey(track.id);
     if (this._startedPlayKey === key) return;
@@ -1047,7 +1346,7 @@ export default class {
   }
   flushScrobbleBeforeUnload() {
     const track = this._loadedTrack ?? this._currentTrack;
-    if (!track?.id || track._local || isLocalTrackId(track.id)) return;
+    if (!isNeteaseTrack(track)) return;
     if (!isAccountLoggedIn()) return;
     const sessionKey = this._getScrobbleSessionKey(track.id);
     if (this._lastScrobbledKey === sessionKey) return;
@@ -1068,7 +1367,7 @@ export default class {
     );
   }
   async _scrobble(track, time, completed = false) {
-    if (!track?.id || track._local || isLocalTrackId(track.id)) return;
+    if (!isNeteaseTrack(track)) return;
     const sessionKey = this._getScrobbleSessionKey(track.id);
     // 防止自然播完时 _nextTrackCallback 与紧随其后的 _replaceCurrentTrack 连续双发（第二次 time=0）
     if (this._lastScrobbledKey === sessionKey) {
@@ -1121,7 +1420,7 @@ export default class {
       switchSeq: this._switchSeq,
       trackId,
       track,
-      sourceType: '', // 'cache' | 'netease' | 'netease-outer' | 'lx' | 'unm' | 'local'
+      sourceType: '', // 'cache' | 'netease' | 'netease-outer' | 'lx' | 'unm' | 'local' | 'qq'
       requestedLevel: resolveTrackQualityLevel(
         store.state.settings?.musicQuality,
         track || this._currentTrack
@@ -1217,14 +1516,28 @@ export default class {
   ) {
     if (switchSeq !== this._switchSeq) return false;
     this._cancelPendingSwitch(true);
-    const msg = toastMsg || `无法播放 ${track?.name || ''}`.trim();
-    if (msg) store.dispatch('showToast', msg);
+    const fallback = isQQTrackId(track?.id)
+      ? `QQ 音乐暂无可用音源，可右键在 QQ 音乐中打开 ${track.name || ''}`
+      : `无法播放 ${track?.name || ''}`;
+    const msg = toastMsg || fallback.trim();
     this._consecutiveFailures += 1;
     if (this._consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
       this._consecutiveFailures = 0;
-      store.dispatch('showToast', '连续多首曲目无法播放，已停止自动切歌');
+      store.dispatch(
+        'showToast',
+        isQQTrackId(track?.id) ? msg : '连续多首曲目无法播放，已停止自动切歌'
+      );
       return false;
     }
+    if (msg) store.dispatch('showToast', msg);
+    if (
+      this.repeatMode === 'on' &&
+      !this.isPersonalFM &&
+      !this.playNextList.length &&
+      this.list.length === 1 &&
+      String(this.list[0]) === String(track?.id)
+    )
+      return false;
     switch (ifUnplayableThen) {
       case UNPLAYABLE_CONDITION.PLAY_NEXT_TRACK:
         this._playNextTrack(this.isPersonalFM, 0, true);
@@ -1290,6 +1603,11 @@ export default class {
     try {
       if (!track?.id) {
         this._cancelPendingSwitch(true);
+        return;
+      }
+
+      if (isQQTrackId(track.id)) {
+        this._handleUnplayableTrack(track, ctx.ifUnplayableThen, switchSeq);
         return;
       }
 
@@ -1484,6 +1802,12 @@ export default class {
       this._currentPlayContext?.seq !== ctxSeq;
 
     try {
+      if (isQQTrackId(track.id)) {
+        if (shouldAutoplay && !this._loading) {
+          this._handleUnplayableTrack(track, ctx.ifUnplayableThen, switchSeq);
+        }
+        return;
+      }
       // 本地文件无云端降级源，直接给出准确原因并切歌
       if (track._local || isLocalTrackId(track.id)) {
         const msg =
@@ -1652,7 +1976,7 @@ export default class {
   }
   _unloadActiveHowlers(crossfadeMs = 0) {
     this._clearGaplessTimer();
-    if (crossfadeMs > 0 || crossfadeMs < 0) return;
+    if (crossfadeMs !== 0 && this._outgoingHowler === this._howler) return;
     if (this._outgoingHowler) {
       const out = this._outgoingHowler;
       this._outgoingHowler = null;
@@ -1699,13 +2023,18 @@ export default class {
   }
   _activateHowler(
     howler,
-    { autoplay = true, crossfadeMs = 0, eqEnabled = false } = {}
+    {
+      autoplay = true,
+      crossfadeMs = 0,
+      eqEnabled = false,
+      adopted = false,
+    } = {}
   ) {
     // 清除预加载待命阶段挂载的静默回调，避免重复绑定
     howler.off('end');
     howler.off('loaderror');
     howler.off('playerror');
-    howler.volume(crossfadeMs > 0 ? 0 : this.volume);
+    if (!adopted) howler.volume(crossfadeMs > 0 ? 0 : this.volume);
 
     howler.on('end', () => {
       // 仅当前活跃实例才响应 end（切歌后旧实例可能仍异步触发）
@@ -1720,7 +2049,7 @@ export default class {
       const duration = howler.duration() || 0;
       const expected = (this.currentTrack?.dt || 0) / 1000;
       const tooShort =
-        !this.currentTrack?._local &&
+        isNeteaseTrack(this.currentTrack) &&
         ((duration > 0 && duration < 45 && expected > 90) ||
           (played > 0 && played < 20 && expected > 60));
       if (tooShort) {
@@ -1741,6 +2070,25 @@ export default class {
     });
 
     this._howler = howler;
+    if (!adopted) this._syncNativeEffects();
+    howler.on('output', (requested, actual, warning) => {
+      if (
+        this._howler !== howler ||
+        store.state.settings.outputDevice !== requested
+      )
+        return;
+      if (requested !== actual) store.commit('changeOutputDevice', actual);
+      const message = nativeOutput(actual)?.exclusive
+        ? '已开启 WASAPI 独占播放，暂停时释放设备'
+        : '已切换至共享播放';
+      store.dispatch('showToast', warning || message);
+    });
+    howler.on('fallback', () => {
+      if (this._howler !== howler) return;
+      this._clearGaplessTimer();
+      if (this._isWebAudioNeeded()) this._ensureWebAudioAttachedForCurrent();
+      else this.setOutputDevice();
+    });
 
     // Android 端由 Chromium WebView 独占管理 AudioFocus；若外部应用/来电抢占焦点触发原生 pause，同步回播放状态
     if (mobileState.isMobile && isAndroidEnv()) {
@@ -1835,6 +2183,7 @@ export default class {
         { resumeProgress: t, stage: '播放中断，正在重试…' }
       );
     });
+    if (!adopted) this.setOutputDevice();
     if (autoplay) {
       this.play(crossfadeMs);
       if (this._currentTrack.name) {
@@ -1842,7 +2191,6 @@ export default class {
       }
       setTrayLikeState(this.isCurrentTrackLiked);
     }
-    this.setOutputDevice();
   }
   _playAudioSource(source, autoplay = true, crossfadeMs = 0) {
     // 仅释放当前/淡出实例，避免误杀后台预加载的待命实例
@@ -1862,7 +2210,8 @@ export default class {
         preload: true,
         volume: crossfadeMs > 0 ? 0 : this.volume,
       },
-      eqEnabled
+      eqEnabled,
+      store.state.settings.outputDevice
     );
     this._activateHowler(howler, { autoplay, crossfadeMs, eqEnabled });
   }
@@ -1973,7 +2322,13 @@ export default class {
       }
     }
   }
+  _clearMetaPrewarm() {
+    this._metaPrewarmKey = '';
+    this._metaPrewarmPromise = null;
+  }
   clearPreloadedTrack(bumpSeq = true) {
+    this._clearGaplessTimer();
+    this._clearMetaPrewarm();
     if (bumpSeq) {
       this._preloadSeq += 1;
     }
@@ -1986,14 +2341,15 @@ export default class {
   }
   _invalidatePreloadIfNeeded() {
     const nextId = this._getUpcomingTrackID();
-    if (this._preloadedTrack && this._preloadedTrack.trackId !== nextId) {
+    if (
+      !this._preloadedTrack ||
+      String(this._preloadedTrack.trackId) !== String(nextId)
+    ) {
       this.clearPreloadedTrack();
-    } else {
-      this._preloadAttemptedKey = '';
     }
   }
   _isPreloadedEntryValid(entry, targetId) {
-    if (!entry || entry.trackId !== targetId || entry.failed) return false;
+    if (!entry || String(entry.trackId) !== String(targetId)) return false;
     if (!entry.howler || entry.howler.state() === 'unloaded') return false;
     const eqEnabled = this._isWebAudioNeeded();
     if (entry.eqEnabled !== eqEnabled) return false;
@@ -2037,9 +2393,7 @@ export default class {
       this._preloadAttemptedKey = '';
       return entry;
     }
-    if (this._preloadedTrack) {
-      this.clearPreloadedTrack();
-    }
+    this.clearPreloadedTrack();
     return null;
   }
   _promotePreloadedTrack(entry, autoplay = true, crossfadeMs = 0) {
@@ -2048,7 +2402,7 @@ export default class {
     this._progress = 0;
     this._audioSourceMeta = entry.audioSourceMeta;
 
-    const ctx = this._createPlayContext(entry.trackId);
+    const ctx = this._createPlayContext(entry.trackId, entry.track);
     ctx.autoplay = autoplay;
     this._applySourceContext(ctx, entry.contextSnapshot);
     this._currentPlayContext = ctx;
@@ -2064,35 +2418,39 @@ export default class {
     );
   }
   _prewarmTrackCover(track, includeHiRes = false) {
-    if (typeof Image === 'undefined') return;
     const pic = track?.al?.picUrl || '';
     if (!pic) return;
-    if (pic.startsWith('/')) {
-      const localImg = new Image();
-      localImg.src = pic;
+    if (pic.startsWith('/') || isQQTrackId(track.id)) {
+      prewarmImage(pic);
       return;
     }
     const httpsPic = pic.replace(/^http:/, 'https:');
-    const img224 = new Image();
-    img224.src = `${httpsPic}?param=224y224`;
+    prewarmImage(`${httpsPic}?param=224y224`);
     if (includeHiRes || store.state.showLyrics) {
-      const img512 = new Image();
-      img512.src = `${httpsPic}?param=512y512`;
+      prewarmImage(`${httpsPic}?param=512y512`, 'large');
     }
   }
   async _resolveTrackSource(track, options = {}) {
     const { skipCache = false } = options;
     if (!track?.id) return null;
+    if (isQQTrackId(track.id)) {
+      options.onStage?.('正在获取 QQ 音乐音源…');
+      const audio = await getQQAudio(track);
+      if (!audio?.url) return null;
+      const ext = normalizeExt(audio.format || extractExtFromUrl(audio.url));
+      return {
+        sourceUrl: audio.url,
+        audioSourceMeta: formatQualityBadge('qq', audio.bitrate, ext),
+        sourceType: 'qq',
+        ext,
+      };
+    }
     if (track._local || isLocalTrackId(track.id)) {
       const ext = normalizeExt(track._ext);
       return {
         sourceUrl: `/local/audio?id=${encodeURIComponent(track.id)}`,
         blobUrl: null,
-        audioSourceMeta: formatQualityBadge(
-          'local',
-          (track._bitrate || 0) * 1000,
-          track._ext
-        ),
+        audioSourceMeta: localBadge(track),
         sourceType: 'local',
         requestedLevel: '',
         actualLevel: '',
@@ -2102,6 +2460,7 @@ export default class {
       };
     }
 
+    if (!isNeteaseTrack(track)) return null;
     // 1. 优先查 IndexedDB 缓存（若来自已停用/切换的 LX 脚本则跳过陈旧缓存）
     if (!skipCache) {
       const cached = await getTrackSource(String(track.id)).catch(() => null);
@@ -2413,6 +2772,7 @@ export default class {
     };
     for (const id of this._playNextList) {
       pushId(id);
+      if (ids.length === maxCount) return ids;
     }
     const list = this.list;
     const total = list.length;
@@ -2433,8 +2793,16 @@ export default class {
     return ids;
   }
   _prewarmUpcomingTracks() {
+    // 空闲、遮挡或托盘状态都只保留必要的音频预加载，避免歌词和封面对象驻留。
+    if (powerState.level > 0) {
+      this._clearMetaPrewarm();
+      return null;
+    }
     const ids = this._getUpcomingTrackIDs(4).filter(id => !isLocalTrackId(id));
-    if (!ids.length) return null;
+    if (!ids.length) {
+      this._clearMetaPrewarm();
+      return null;
+    }
     const key = `${this.currentTrackID}|${ids.join(',')}`;
     if (this._metaPrewarmKey === key && this._metaPrewarmPromise) {
       return this._metaPrewarmPromise;
@@ -2445,6 +2813,10 @@ export default class {
     const promise = getTrackDetail(ids.join(','))
       .then(data => {
         const songs = data?.songs || [];
+        if (key !== this._metaPrewarmKey || powerState.level > 0) {
+          if (key === this._metaPrewarmKey) this._clearMetaPrewarm();
+          return [];
+        }
         for (const t of songs) {
           this._prewarmTrackCover(t);
           if (t?.id) {
@@ -2469,8 +2841,6 @@ export default class {
       if (!reachedElapsed && !nearEnd) return;
     }
 
-    const prewarmPromise = this._prewarmUpcomingTracks();
-
     const nextTrackID = this._getUpcomingTrackID();
     if (!nextTrackID || nextTrackID === this.currentTrackID) return;
     if (this._isPreloadedEntryValid(this._preloadedTrack, nextTrackID)) return;
@@ -2481,6 +2851,10 @@ export default class {
     if (!force && this._preloadAttemptedKey === attemptKey) return;
     this._preloadAttemptedKey = attemptKey;
 
+    // 下一首本地歌曲不需要在线元数据预热，避免启动一个不会被消费的批量 Promise。
+    const prewarmPromise = isLocalTrackId(nextTrackID)
+      ? null
+      : this._prewarmUpcomingTracks();
     this._preloadNextTrack(nextTrackID, prewarmPromise);
   }
   async _preloadNextTrack(nextTrackID, prewarmPromise = null) {
@@ -2497,27 +2871,26 @@ export default class {
     const eqEnabled = this._isWebAudioNeeded();
 
     let track = null;
-    if (isLocalTrackId(nextTrackID)) {
-      track = this._findLocalTrack(nextTrackID);
-    } else {
-      if (prewarmPromise) {
-        const prewarmed = await prewarmPromise.catch(() => []);
-        track =
-          prewarmed.find(s => String(s?.id) === String(nextTrackID)) || null;
+    if (prewarmPromise && !isLocalTrackId(nextTrackID)) {
+      const prewarmed = await prewarmPromise.catch(() => []);
+      track =
+        prewarmed.find(s => String(s?.id) === String(nextTrackID)) || null;
+      if (this._metaPrewarmPromise === prewarmPromise) {
+        this._clearMetaPrewarm();
       }
-      if (!track) {
-        const data = await getTrackDetail(nextTrackID).catch(() => null);
-        track = data?.songs?.[0] || null;
-      }
+    }
+    if (!track) {
+      const data = await getTrackDetail(nextTrackID).catch(() => null);
+      track = data?.songs?.[0] || null;
     }
     if (seq !== this._preloadSeq || !track) {
       return false;
     }
 
-    // 预热封面（224 + 512）与歌词（写入缓存，切歌瞬间即出）
-    this._prewarmTrackCover(track, true);
-    if (!track._local) {
-      getLyric(track.id).catch(() => {});
+    // 后台只准备音频，独立桌面歌词窗口自行获取当前曲目的歌词。
+    if (powerState.level === 0) {
+      this._prewarmTrackCover(track, true);
+      if (!track._local && !prewarmPromise) getLyric(track.id).catch(() => {});
     }
 
     let resolved = await this._resolvePreloadAudioSource(track).catch(
@@ -2574,7 +2947,8 @@ export default class {
         preload: true,
         volume: 0,
       },
-      eqEnabled
+      eqEnabled,
+      store.state.settings.outputDevice
     );
 
     const entry = markRaw({
@@ -2600,14 +2974,13 @@ export default class {
       qualityKey,
       eqEnabled,
       createdAt: Date.now(),
-      failed: false,
     });
 
-    // 后台预加载若发生错误，静默标记失效并释放，不打断当前曲目也不误弹提示
+    // 失败后立即释放备用音轨及 Blob URL，保留本首的尝试标记以免重复下载。
     howler.on('loaderror', () => {
       if (this._preloadedTrack?.howler === howler) {
-        entry.failed = true;
-        this._destroyHowler(howler);
+        this._preloadedTrack = null;
+        this._disposePreloadedEntry(entry);
       }
     });
 
@@ -2667,7 +3040,8 @@ export default class {
         preload: true,
         volume: ctx.crossfadeMs > 0 ? 0 : this.volume,
       },
-      eqEnabled
+      eqEnabled,
+      store.state.settings.outputDevice
     );
     this._pendingHowler = pendingHowler;
 
@@ -2737,7 +3111,8 @@ export default class {
       this._replaceBlobRecords(blobUrl || null, ctx.crossfadeMs);
       this._updateMediaSessionMetaData(track);
       // 静默预热当前曲目歌词写入内存缓存，确保首次打开全屏歌词第 0 帧即确定布局不跳动
-      if (track?.id) getLyric(track.id).catch(() => {});
+      if (track?.id && powerState.level === 0)
+        getLyric(track.id).catch(() => {});
 
       // 4. 激活并立即起播（此时已处于 canplay/loaded 状态，几乎零延迟发声）
       this._activateHowler(pendingHowler, {
@@ -2788,6 +3163,8 @@ export default class {
     this._clearGaplessTimer();
     this._gaplessTriggeredKey = '';
     this._preloadAttemptedKey = '';
+    this._metaPrewarmKey = '';
+    this._metaPrewarmPromise = null;
 
     // 命中已预热的下一首待命实例：零等待直接同步切换元数据与音频
     const preloaded = this._takePreloadedTrack(id);
@@ -2808,7 +3185,8 @@ export default class {
       this._loadedTrack = track;
       this._currentTrack = track;
       this._updateMediaSessionMetaData(track);
-      if (track?.id) getLyric(track.id).catch(() => {});
+      if (track?.id && powerState.level === 0)
+        getLyric(track.id).catch(() => {});
       this._promotePreloadedTrack(preloaded, autoplay, crossfadeMs);
       return true;
     }
@@ -2820,30 +3198,34 @@ export default class {
       ? '正在加载本地音频…'
       : '正在加载歌曲信息…';
 
-    let track = null;
-    if (isLocalTrackId(id)) {
-      track = this._findLocalTrack(id);
-    } else {
-      const data = await getTrackDetail(id).catch(() => null);
-      track = data?.songs?.[0] || null;
-    }
+    const data = await getTrackDetail(id).catch(() => null);
+    const track = data?.songs?.[0];
 
     if (switchSeq !== this._switchSeq) return false;
     if (!track) {
+      if (autoplay && id) {
+        return this._handleUnplayableTrack(
+          { id },
+          ifUnplayableThen,
+          switchSeq,
+          isLocalTrackId(id) ? '未找到本地歌曲，请重新扫描音乐文件夹' : ''
+        );
+      }
       this._cancelPendingSwitch(true);
       return false;
     }
 
     // 拿到目标曲目元数据后立即并行预热封面（224 + 512），与音源解析/缓冲并发，
     // 确保音频就绪切换瞬间新封面已命中缓存，杜绝歌已换而旧封面滞留
-    this._prewarmTrackCover(track, true);
+    if (powerState.level === 0) this._prewarmTrackCover(track, true);
 
     // 启动恢复（autoplay === false）：立即恢复元数据与音频实例，无需等待缓冲即可展示上次曲目
     if (!autoplay) {
       this._loadedTrack = track;
       this._currentTrack = track;
       this._updateMediaSessionMetaData(track);
-      if (track?.id) getLyric(track.id).catch(() => {});
+      if (track?.id && powerState.level === 0)
+        getLyric(track.id).catch(() => {});
       const resolved = await this._resolveTrackSource(track).catch(() => null);
       if (switchSeq !== this._switchSeq) {
         if (resolved?.blobUrl) URL.revokeObjectURL(resolved.blobUrl);
@@ -2860,6 +3242,7 @@ export default class {
       this._audioSourceMeta = resolved.audioSourceMeta;
       this._replaceBlobRecords(resolved.blobUrl || null, 0);
       this._playAudioSource(resolved.sourceUrl, false, 0);
+      this._seekHowler(this._progress, { explicit: false });
       return true;
     }
 
@@ -2889,6 +3272,10 @@ export default class {
     const ctx = this._createPlayContext(track.id, track);
     ctx.switchSeq = switchSeq;
     ctx.autoplay = true;
+    // 启动恢复期间用户按下播放键时，沿用同一首歌曲的进度。
+    if (!this._howler && this.currentTrackID === id) {
+      ctx.resumeProgress = this.progress;
+    }
     ctx.ifUnplayableThen = ifUnplayableThen;
     ctx.crossfadeMs = crossfadeMs;
     this._bufferPendingHowler(ctx, resolved);
@@ -2978,7 +3365,7 @@ export default class {
     }
     if (!player || typeof player !== 'object') return;
     for (const [key, value] of Object.entries(player)) {
-      if (key === '_loadedTrack' || key === 'createdBlobRecords') continue;
+      if (excludeSaveKeys.includes(key)) continue;
       this[key] = value;
     }
   }
@@ -2986,30 +3373,35 @@ export default class {
     // Android 端由原生 MediaPlaybackService 的 MediaSessionCompat 统一接管，避免与 Chromium 内置 MediaSession 双会话互抢导致 ColorOS 16 秒暂停
     if (isAndroidEnv()) return;
     if ('mediaSession' in navigator) {
-      navigator.mediaSession.setActionHandler('play', () => {
+      // WebView 的媒体键也可能在原生队列交接时到达，和 IPC 指令按同一顺序执行。
+      const onCommand = (action, handler) =>
+        navigator.mediaSession.setActionHandler(action, event =>
+          runForegroundCommand(() => handler(event))
+        );
+      onCommand('play', () => {
         this.play();
       });
-      navigator.mediaSession.setActionHandler('pause', () => {
+      onCommand('pause', () => {
         this.pause();
       });
-      navigator.mediaSession.setActionHandler('previoustrack', () => {
+      onCommand('previoustrack', () => {
         this.playPrevTrack();
       });
-      navigator.mediaSession.setActionHandler('nexttrack', () => {
+      onCommand('nexttrack', () => {
         this._playNextTrack(this.isPersonalFM);
       });
-      navigator.mediaSession.setActionHandler('stop', () => {
+      onCommand('stop', () => {
         this.pause();
       });
-      navigator.mediaSession.setActionHandler('seekto', event => {
+      onCommand('seekto', event => {
         this.seek(event.seekTime);
         this._updateMediaSessionPositionState();
       });
-      navigator.mediaSession.setActionHandler('seekbackward', event => {
+      onCommand('seekbackward', event => {
         this.seek(this.seek() - (event.seekOffset || 10));
         this._updateMediaSessionPositionState();
       });
-      navigator.mediaSession.setActionHandler('seekforward', event => {
+      onCommand('seekforward', event => {
         this.seek(this.seek() + (event.seekOffset || 10));
         this._updateMediaSessionPositionState();
       });
@@ -3020,30 +3412,18 @@ export default class {
       return;
     }
     let artists = (track.ar || []).map(a => a.name);
-    const rawPic = track.al?.picUrl || '';
-    const isLocalPic = rawPic.startsWith('/');
-    const artwork = rawPic
-      ? isLocalPic
-        ? [
-            {
-              src: `${window.location.origin}${rawPic}`,
-              type: 'image/jpeg',
-              sizes: '256x256',
-            },
-          ]
-        : [
-            {
-              src: rawPic + '?param=224y224',
-              type: 'image/jpg',
-              sizes: '224x224',
-            },
-            {
-              src: rawPic + '?param=512y512',
-              type: 'image/jpg',
-              sizes: '512x512',
-            },
-          ]
-      : [];
+    const pic = getTrackCover(track, 224);
+    const artwork = [];
+    if (pic.startsWith('/')) {
+      artwork.push({ src: `${window.location.origin}${pic}` });
+    } else if (pic && isNeteaseTrack(track)) {
+      artwork.push(
+        { src: pic, type: 'image/jpeg', sizes: '224x224' },
+        { src: getTrackCover(track, 512), type: 'image/jpeg', sizes: '512x512' }
+      );
+    } else if (pic) {
+      artwork.push({ src: pic });
+    }
     const metadata = {
       title: track.name,
       artist: artists.join(','),
@@ -3081,7 +3461,17 @@ export default class {
     if (!this.isPersonalFM && this.repeatMode === 'one') {
       this._replaceCurrentTrack(this.currentTrackID);
     } else {
-      this._playNextTrack(this.isPersonalFM);
+      const next = this._preloadedTrack;
+      if (
+        next?.howler.queued &&
+        this._isPreloadedEntryValid(next, this._getUpcomingTrackID())
+      ) {
+        // BASSmix 已在采样边界接管下一首。移交槽位时保留已输出的位置。
+        next.howler.queued = false;
+        this._playNextTrack(false, -1);
+      } else {
+        this._playNextTrack(this.isPersonalFM);
+      }
     }
   }
   _loadPersonalFMNextTrack() {
@@ -3227,21 +3617,22 @@ export default class {
 
   pause() {
     this._clearGaplessTimer();
+    if (this._outgoingHowler && this._outgoingHowler !== this._howler) {
+      this._outgoingHowler.pause();
+    }
     if (this._currentPlayContext) this._currentPlayContext.autoplay = false;
     const targetHowler = this._howler;
     if (!targetHowler) {
       this._setPlaying(false);
       return;
     }
-    if (targetHowler.state() !== 'loaded') {
+    if (targetHowler.state() !== 'loaded' || !targetHowler.playing()) {
       targetHowler.pause();
       this._setPlaying(false);
       setTitle(null);
       this._pauseDiscordPresence(this._currentTrack);
       return;
     }
-    targetHowler.fade(this.volume, 0, PLAY_PAUSE_FADE_DURATION);
-
     targetHowler.once('fade', () => {
       // 防止切歌时旧实例卸载触发 _stopFade 误暂停新歌
       if (this._howler !== targetHowler) return;
@@ -3250,6 +3641,7 @@ export default class {
       setTitle(null);
       this._pauseDiscordPresence(this._currentTrack);
     });
+    targetHowler.fade(this.volume, 0, PLAY_PAUSE_FADE_DURATION);
   }
   play(fadeInMs = 0) {
     const targetHowler = this._howler;
@@ -3259,6 +3651,7 @@ export default class {
 
     const isGapless = fadeInMs < 0;
     const fadeDuration = fadeInMs > 0 ? fadeInMs : PLAY_PAUSE_FADE_DURATION;
+    if (!isGapless && targetHowler.nativeId) targetHowler.volume(0);
     targetHowler.once('play', () => {
       if (this._howler !== targetHowler) return;
       this._consecutiveFailures = 0;
@@ -3318,8 +3711,6 @@ export default class {
     // Tauri 桌面歌词依赖 seeked 即时校准进度（Linux mpris 同理）；
     // 判 null 而非 truthy：seek(0) 也应发送，seek(null) 为读取用法不发
     if (time !== null) {
-      this._clearGaplessTimer();
-      this._gaplessTriggeredKey = '';
       const clamped = this._seekHowler(time);
       if (process.env.IS_TAURI && sendMpris) {
         ipcRenderer?.send('seeked', clamped);
@@ -3349,23 +3740,28 @@ export default class {
       this.volume = 0;
     }
   }
-  setOutputDevice() {
-    const node = this._howler?._sounds?.[0]?._node;
-    if (!node || typeof node.setSinkId !== 'function') {
+  setOutputDevice(notify = false) {
+    const deviceId = store.state.settings.outputDevice || 'default';
+    const slot = this._howler;
+    if (!slot) return;
+    // 原生混音器的设备对当前、淡出和排队源同时生效。待命槽位在激活前读取最新选择。
+    if (notify && this._outgoingHowler && this._outgoingHowler !== slot) {
+      const outgoing = this._outgoingHowler._sounds?.[0]?._node;
+      if (outgoing) setBrowserOutput(outgoing, deviceId);
+    }
+    const node = slot._sounds?.[0]?._node;
+    if (!node) {
+      slot.setOutputDevice?.(deviceId, notify);
       return;
     }
-    const deviceId = store.state.settings.outputDevice;
-    if (!deviceId || (deviceId === 'default' && !node.sinkId)) {
-      return;
-    }
-    try {
-      const p = node.setSinkId(deviceId);
-      if (p && typeof p.catch === 'function') {
-        p.catch(() => {});
-      }
-    } catch (_) {
-      /* ignore */
-    }
+    setBrowserOutput(node, deviceId).then(warning => {
+      if (
+        this._howler !== slot ||
+        store.state.settings.outputDevice !== deviceId
+      )
+        return;
+      if (warning) store.dispatch('showToast', warning);
+    });
   }
 
   replacePlaylist(
@@ -3386,7 +3782,9 @@ export default class {
     if (autoPlayTrackID === 'first') {
       this._replaceCurrentTrack(this.list[0]);
     } else {
-      this.current = this.list.indexOf(autoPlayTrackID);
+      this.current = this.list.findIndex(
+        id => String(id) === String(autoPlayTrackID)
+      );
       this._replaceCurrentTrack(autoPlayTrackID);
     }
   }
@@ -3459,9 +3857,12 @@ export default class {
         }
       });
   }
-  playTrackOnListByID(id, listName = 'default') {
+  playTrackOnListByID(id, listName = 'default', listIndex = -1) {
     if (listName === 'default') {
-      this._current = this._list.findIndex(t => t === id);
+      this.current =
+        String(this.list[listIndex]) === String(id)
+          ? listIndex
+          : this.list.findIndex(t => String(t) === String(id));
     }
     this._replaceCurrentTrack(id);
   }
@@ -3541,11 +3942,7 @@ export default class {
    */
   switchQuality(overrideQuality = null) {
     this.clearPreloadedTrack();
-    if (
-      !this.currentTrack?.id ||
-      this.currentTrack._local ||
-      isLocalTrackId(this.currentTrack.id)
-    ) {
+    if (!isNeteaseTrack(this.currentTrack)) {
       this._trackQualityOverride = null;
       return;
     }
@@ -3612,7 +4009,7 @@ export default class {
     ) {
       return;
     }
-    const curId = this.currentTrackID;
+    const current = this.current;
     const [item] = arr.splice(fromIndex, 1);
     arr.splice(toIndex, 0, item);
     if (this.shuffle) {
@@ -3620,8 +4017,9 @@ export default class {
     } else {
       this._list = arr;
     }
-    const newCur = arr.indexOf(curId);
-    if (newCur !== -1) this.current = newCur;
+    if (fromIndex === current) this.current = toIndex;
+    else if (fromIndex < current && toIndex >= current) this.current--;
+    else if (fromIndex > current && toIndex <= current) this.current++;
     this._invalidatePreloadIfNeeded();
   }
   removeTrackFromList(index) {

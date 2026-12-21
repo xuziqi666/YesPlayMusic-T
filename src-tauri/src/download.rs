@@ -543,12 +543,12 @@ pub fn resolve_download_root(app: &AppHandle, cfg: &DownloadConfig) -> PathBuf {
             .audio_dir()
             .or_else(|_| app.path().download_dir())
             .unwrap_or_else(|_| settings::app_data_dir(app))
-            .join("YesPlayMusic-T")
+            .join(crate::APP_NAME)
     }
     #[cfg(not(desktop))]
     {
         let _ = cfg;
-        // Android 始终先写应用私有目录并完成打标签，再经 MediaStore IS_PENDING 发布至公共 Music/YesPlayMusic-T
+        // Android 始终先写应用私有目录并完成打标签，再经 MediaStore IS_PENDING 发布至公共 Music/Cirrus
         settings::app_data_dir(app).join("downloads")
     }
 }
@@ -3868,35 +3868,6 @@ pub async fn download_resume_task(
     }
     SCHEDULER_NOTIFY.notify_one();
     Ok(state)
-}
-
-#[tauri::command]
-pub async fn download_cancel_task(app: AppHandle, task_id: String) -> Result<Value, String> {
-    let _transaction = queue_transaction().await?;
-    let mut part_to_clean = None;
-    {
-        let mut coord = COORDINATOR.lock().unwrap();
-        coord.pending_resume.remove(&task_id);
-        let worker_active = coord.active_workers.contains(&task_id);
-        if let Some(t) = coord.tasks.iter_mut().find(|t| t.id == task_id) {
-            // 若旧 worker 仍在收尾释放句柄，交由 worker 退出时删除 .part，避免 Windows 共享锁冲突
-            if !worker_active && !t.resume_part_file.is_empty() {
-                part_to_clean = Some(std::mem::take(&mut t.resume_part_file));
-            }
-            t.status = "cancelled".to_string();
-            t.android_publish_state.clear();
-            t.android_publish_token.clear();
-            t.speed_bytes_per_sec = 0;
-        }
-        if let Some((_, tx)) = coord.active_cancels.get(&task_id) {
-            let _ = tx.send(true);
-        }
-    }
-    persist_queue_best_effort(&app).await;
-    if let Some(p) = part_to_clean {
-        let _ = tokio::fs::remove_file(p).await;
-    }
-    Ok(emit_state(&app))
 }
 
 #[tauri::command]

@@ -64,14 +64,9 @@ export function getCookie(key) {
   return val || undefined;
 }
 
-export function removeCookie(key) {
+function removeCookie(key) {
   deleteBrowserCookie(key);
   localStorage.removeItem(`cookie-${key}`);
-}
-
-// MUSIC_U 只有在账户登录的情况下才有
-export function isLoggedIn() {
-  return getCookie('MUSIC_U') !== undefined;
 }
 
 // 账号登录
@@ -83,7 +78,7 @@ export function isAccountLoggedIn() {
 }
 
 // 用户名搜索（用户数据为只读）
-export function isUsernameLoggedIn() {
+function isUsernameLoggedIn() {
   return store.state.data.loginMode === 'username';
 }
 

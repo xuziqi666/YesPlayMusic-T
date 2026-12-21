@@ -8,7 +8,7 @@ export function getPlaylistMutationRev(pid) {
   return playlistMutationRevs.get(String(pid)) || 0;
 }
 
-export function markPlaylistMutated(pid) {
+function markPlaylistMutated(pid) {
   if (pid == null) return;
   const key = String(pid);
   playlistMutationRevs.set(key, (playlistMutationRevs.get(key) || 0) + 1);
@@ -114,17 +114,6 @@ export function topPlaylist(params) {
     url: '/top/playlist',
     method: 'get',
     params,
-  });
-}
-
-/**
- * 歌单分类
- * 说明 : 调用此接口,可获取歌单分类,包含 category 信息
- */
-export function playlistCatlist() {
-  return request({
-    url: '/playlist/catlist',
-    method: 'get',
   });
 }
 

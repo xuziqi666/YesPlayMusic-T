@@ -1,7 +1,7 @@
 //! 桌面歌词窗口（Tauri 版新增，Electron 版在 Windows 无对应实现）
 //!
 //! 窗口：无边框、透明、置顶、不进任务栏，加载本地服务的 /osd-lyrics.html
-//! （dev 模式走 webpack dev server）。
+//! （开发模式使用与主窗口相同的 Vite 服务）。
 //!
 //! 数据流：主窗口每秒推送播放状态（ipc::update_player_state）→ 以 `osd-state`
 //! 事件转发给歌词窗口；拖动进度条时经 `seeked` channel 即时下发 `osd-seek`；
@@ -99,10 +99,12 @@ mod taskbar_visibility {
 
 /// 读取 osdLyrics 配置对象（缺省为 {}），供 osdGetConfig 返回给页面初始化
 pub fn config(app: &AppHandle) -> Value {
-    app.state::<Settings>()
+    let mut config = app.state::<Settings>()
         .get_root("osdLyrics")
         .filter(|v| v.is_object())
-        .unwrap_or_else(|| json!({}))
+        .unwrap_or_else(|| json!({}));
+    config["animationFps"] = app.state::<Settings>().get_setting("animationFps").unwrap_or(json!(0));
+    config
 }
 
 fn set_config_key(app: &AppHandle, key: &str, value: Value) {
@@ -141,13 +143,8 @@ fn open(app: &AppHandle) -> tauri::Result<()> {
         return Ok(());
     }
 
-    let url: tauri::Url = if cfg!(debug_assertions) {
-        "http://127.0.0.1:20201/osd-lyrics.html".parse().unwrap()
-    } else {
-        "http://127.0.0.1:27232/osd-lyrics.html".parse().unwrap()
-    };
-
-    let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url))
+    let url = WebviewUrl::App("osd-lyrics.html".into());
+    let mut builder = WebviewWindowBuilder::new(app, LABEL, url)
         .title("桌面歌词")
         .decorations(false)
         .transparent(true)

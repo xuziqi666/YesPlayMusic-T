@@ -103,7 +103,7 @@ pub fn pause(track: &Value) {
                 .assets(
                     activity::Assets::new()
                         .large_image(&pic)
-                        .large_text("YesPlayMusic-T")
+                        .large_text(crate::APP_NAME)
                         .small_image("pause")
                         .small_text("Pause"),
                 ),

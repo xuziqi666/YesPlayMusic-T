@@ -17,7 +17,7 @@ export const EQ_PRESETS = {
   electronic: { name: '电子', gains: [5, 4, 1, 0, -2, 1, 2, 3, 4, 5] },
 };
 
-export const NORMALIZATION_MODES = ['off', 'track', 'album', 'smart'];
+const NORMALIZATION_MODES = ['off', 'track', 'album', 'smart'];
 
 /**
  * 计算单曲响度补偿增益（单位 dB，安全区间 [-14, +6] dB）：
@@ -34,12 +34,12 @@ export function computeTrackNormalizationDb(
 
   // 1. 本地曲目 ReplayGain 标签
   if (track._local) {
-    const trackDb = Number.isFinite(Number(track._replayGainTrackDb))
-      ? Number(track._replayGainTrackDb)
-      : null;
-    const albumDb = Number.isFinite(Number(track._replayGainAlbumDb))
-      ? Number(track._replayGainAlbumDb)
-      : null;
+    const parseGain = value =>
+      value != null && value !== '' && Number.isFinite(Number(value))
+        ? Number(value)
+        : null;
+    const trackDb = parseGain(track._replayGainTrackDb);
+    const albumDb = parseGain(track._replayGainAlbumDb);
     const preferAlbum =
       mode === 'album' || (mode === 'smart' && isAlbumContext);
     const chosen = preferAlbum ? (albumDb ?? trackDb) : (trackDb ?? albumDb);
@@ -191,12 +191,18 @@ class AudioEqualizerEngine {
     this.attachedNodes.get(audioEl)?.disconnect();
   }
 
+  contextFor(audioEl) {
+    return this.attachedNodes.has(audioEl) ? this.ctx : null;
+  }
+
   suspend() {
     if (this.ctx?.state === 'running') this.ctx.suspend().catch(() => {});
   }
 
   resume(audioEl) {
-    if (this.attachedNodes.has(audioEl)) this.ctx?.resume().catch(() => {});
+    this.contextFor(audioEl)
+      ?.resume()
+      .catch(() => {});
   }
 
   update(enabled, gains) {

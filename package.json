@@ -1,8 +1,8 @@
 {
-  "name": "yesplaymusic-t",
-  "version": "1.4.7",
+  "name": "cirrus",
+  "version": "1.4.8",
   "private": true,
-  "description": "YesPlayMusic 的 Windows Tauri 重构版",
+  "description": "Cirrus 音乐播放器",
   "author": "qier222<qier222@outlook.com>",
   "scripts": {
     "dev": "vite",

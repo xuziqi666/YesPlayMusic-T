@@ -481,9 +481,9 @@ class MainActivity : TauriActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
           val resolver = activity.applicationContext.contentResolver
           val relPath = if (safeSub.isEmpty()) {
-            "${Environment.DIRECTORY_MUSIC}/YesPlayMusic-T/"
+            "${Environment.DIRECTORY_MUSIC}/Cirrus/"
           } else {
-            "${Environment.DIRECTORY_MUSIC}/YesPlayMusic-T/$safeSub/"
+            "${Environment.DIRECTORY_MUSIC}/Cirrus/$safeSub/"
           }
           val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
@@ -543,7 +543,7 @@ class MainActivity : TauriActivity() {
           }
           @Suppress("DEPRECATION")
           val musicRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
-          val baseDir = File(musicRoot, "YesPlayMusic-T")
+          val baseDir = File(musicRoot, "Cirrus")
           val targetDir = if (safeSub.isEmpty()) baseDir else File(baseDir, safeSub)
           targetDir.mkdirs()
           val canonBase = baseDir.canonicalFile

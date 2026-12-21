@@ -126,9 +126,9 @@
             <div class="item-main">
               <img
                 v-if="coverOf(task)"
+                v-cached-image:small="coverOf(task)"
                 decoding="async"
                 class="item-cover"
-                :src="coverOf(task)"
                 loading="lazy"
                 alt=""
               />
@@ -285,6 +285,7 @@
 
 <script>
 import { mapState } from 'vuex';
+import { vCachedImage } from '@/utils/imageCache';
 import { isAndroidEnv } from '@/utils/mobile';
 import { createBackdropMaskTracker } from '@/utils/backdropMask';
 import {
@@ -312,6 +313,7 @@ const QUALITY_LABELS = {
 
 export default {
   name: 'DownloadDrawer',
+  directives: { cachedImage: vCachedImage },
   data() {
     return {
       activeTab: 'active',

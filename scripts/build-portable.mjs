@@ -11,6 +11,10 @@ const pkg = JSON.parse(
   fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8')
 );
 const version = pkg.version;
+const { productName } = JSON.parse(
+  fs.readFileSync(path.join(rootDir, 'src-tauri', 'tauri.conf.json'), 'utf8')
+);
+const exeName = `${productName}.exe`;
 
 function parseTargetArg(argv) {
   for (let i = 0; i < argv.length; i += 1) {
@@ -40,7 +44,7 @@ const releaseDir = targetTriple
   ? path.join(rootDir, 'src-tauri', 'target', targetTriple, 'release')
   : path.join(rootDir, 'src-tauri', 'target', 'release');
 
-const exePath = path.join(releaseDir, 'yesplaymusic-t.exe');
+const exePath = path.join(releaseDir, exeName);
 if (!fs.existsSync(exePath)) {
   const buildHint = targetTriple
     ? `pnpm tauri build --target ${targetTriple}`
@@ -52,7 +56,7 @@ if (!fs.existsSync(exePath)) {
 }
 
 const outBase = path.join(releaseDir, 'bundle', 'portable');
-const folderName = `YesPlayMusic-T_${version}_${archLabel}-portable`;
+const folderName = `${productName}_${version}_${archLabel}-portable`;
 const stageDir = path.join(outBase, folderName);
 const zipPath = path.join(outBase, `${folderName}.zip`);
 
@@ -60,7 +64,14 @@ fs.rmSync(stageDir, { recursive: true, force: true });
 fs.rmSync(zipPath, { force: true });
 fs.mkdirSync(stageDir, { recursive: true });
 
-fs.copyFileSync(exePath, path.join(stageDir, 'yesplaymusic-t.exe'));
+fs.copyFileSync(exePath, path.join(stageDir, exeName));
+if (archLabel === 'x64') {
+  fs.cpSync(
+    path.join(rootDir, 'src-tauri', 'native', 'x64'),
+    path.join(stageDir, 'native', 'x64'),
+    { recursive: true }
+  );
+}
 fs.cpSync(
   path.join(rootDir, 'src-tauri', 'icons', 'taskbar'),
   path.join(stageDir, 'icons', 'taskbar'),
@@ -68,17 +79,17 @@ fs.cpSync(
 );
 fs.writeFileSync(
   path.join(stageDir, 'portable.flag'),
-  `YesPlayMusic-T v${version} portable mode marker\r\n`,
+  `${productName} v${version} portable mode marker\r\n`,
   'utf8'
 );
 
 const readmeText = [
-  `YesPlayMusic-T v${version} Windows ${archLabel} 便携绿色版`,
+  `${productName} v${version} Windows ${archLabel} 便携绿色版`,
   '================================================',
   '',
   '使用说明：',
   '1. 将整个文件夹解压到任意有写入权限的目录（避免放在 Program Files 等需管理员权限的目录）。',
-  '2. 双击 yesplaymusic-t.exe 即可直接运行，无需安装。',
+  `2. 双击 ${exeName} 即可直接运行，无需安装。`,
   '3. 因同目录存在 portable.flag 标记文件，所有设置（settings.json）、本地曲库索引、',
   '   自定义背景图片与 WebView2 登录态/缓存都会自动保存在本目录的 data\\ 文件夹内，',
   '   不会污染系统 %APPDATA% 目录。',

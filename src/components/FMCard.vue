@@ -1,9 +1,8 @@
 <template>
   <div class="fm" :style="{ background }" data-theme="dark">
-    <img :src="nextTrackCover" style="display: none" loading="lazy" />
     <img
+      v-cached-image:medium="$filters.resizeImage(track?.album?.picUrl, 360)"
       class="cover"
-      :src="$filters.resizeImage(track?.album?.picUrl, 360)"
       loading="lazy"
       decoding="async"
       @click="goToAlbum"
@@ -40,14 +39,16 @@ import ButtonIcon from '@/components/ButtonIcon.vue';
 import ArtistsInLine from '@/components/ArtistsInLine.vue';
 import { mapState } from 'vuex';
 import { extractCoverGradient } from '@/utils/coverPalette';
+import { prewarmImage, vCachedImage } from '@/utils/imageCache';
+import { powerState } from '@/utils/powerState';
 
 export default {
   name: 'FMCard',
+  directives: { cachedImage: vCachedImage },
   components: { ButtonIcon, ArtistsInLine },
   data() {
     return {
       background: '',
-      lastColorCover: '',
     };
   },
   computed: {
@@ -62,18 +63,41 @@ export default {
       return this.track?.artists || this.track?.ar || [];
     },
     nextTrackCover() {
+      if (powerState.level >= 2 || !this.isPlaying) return '';
       const picUrl = this.player._personalFMNextTrack?.album?.picUrl;
       if (!picUrl) return '';
       return `${picUrl.replace('http://', 'https://')}?param=512y512`;
     },
-  },
-  watch: {
-    track() {
-      this.getColor();
+    colorCover() {
+      if (powerState.level >= 2 || this.$route.name !== 'home') return '';
+      const picUrl = this.track.album?.picUrl;
+      return picUrl
+        ? `${picUrl.replace('http://', 'https://')}?param=256y256`
+        : '';
     },
   },
-  created() {
-    this.getColor();
+  watch: {
+    nextTrackCover: {
+      immediate: true,
+      handler(url, previous, onCleanup) {
+        if (!url) return;
+        const controller = new AbortController();
+        onCleanup(() => controller.abort());
+        prewarmImage(url, 'large', controller.signal);
+      },
+    },
+    colorCover: {
+      immediate: true,
+      async handler(url, previous, onCleanup) {
+        if (!url) return;
+        const controller = new AbortController();
+        onCleanup(() => controller.abort());
+        const gradient = await extractCoverGradient(url, {
+          signal: controller.signal,
+        });
+        if (gradient && !controller.signal.aborted) this.background = gradient;
+      },
+    },
   },
   methods: {
     play() {
@@ -88,20 +112,6 @@ export default {
     },
     moveToFMTrash() {
       this.player.moveToFMTrash();
-    },
-    getColor() {
-      if (!this.player.personalFMTrack?.album?.picUrl) return;
-      const cover = `${this.player.personalFMTrack.album.picUrl.replace(
-        'http://',
-        'https://'
-      )}?param=256y256`;
-      if (cover === this.lastColorCover) return;
-      this.lastColorCover = cover;
-      extractCoverGradient(cover, { darkMuted: false }).then(gradient => {
-        if (gradient && cover === this.lastColorCover) {
-          this.background = gradient;
-        }
-      });
     },
   },
 };

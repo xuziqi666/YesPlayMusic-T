@@ -1,21 +1,27 @@
 <template>
-  <div v-show="show">
-    <div class="special-playlist">
-      <div class="title gradient"> 每日歌曲推荐 </div>
-      <div class="subtitle">根据你的音乐口味生成 · 每天6:00更新</div>
-      <div v-if="dailyTracks.length" class="buttons">
-        <ButtonTwoTone
-          icon-class="list"
-          :color="selectionMode ? 'blue' : 'grey'"
-          @click="toggleSelectionMode"
-        >
-          {{ selectionMode ? '退出多选' : '多选' }}
-        </ButtonTwoTone>
-      </div>
+  <div v-show="show" class="pt-tracks">
+    <TrackHeader
+      v-model:query="query"
+      title="每日歌曲推荐"
+      category="每日推荐"
+      :image="dailyTracks[0]?.al?.picUrl"
+      :can-play="dailyTracks.length > 0"
+      :selecting="selectionMode"
+      @play="playAll"
+      @select="toggleSelectionMode"
+    >
+      今日为你推荐 {{ dailyTracks.length }} 首歌曲 · 每天 6:00 更新
+    </TrackHeader>
+    <div v-if="!dailyTracks.length" class="empty" role="status">
+      暂时无法获取今日推荐
+      <button @click="loadDailyTracks">重试</button>
     </div>
+    <p v-else-if="!filteredTracks.length" class="empty" role="status"
+      >未找到匹配的歌曲</p
+    >
 
     <TrackList
-      :tracks="dailyTracks"
+      :tracks="filteredTracks"
       type="playlist"
       list-name="每日歌曲推荐"
       dbclick-track-func="dailyTracks"
@@ -51,7 +57,8 @@ import { isAccountLoggedIn } from '@/utils/auth';
 import locale from '@/locale';
 
 import TrackList from '@/components/TrackList.vue';
-import ButtonTwoTone from '@/components/ButtonTwoTone.vue';
+import TrackHeader from '@/components/cirrus/TrackHeader.vue';
+import { filterTracks } from '@/utils/filterTracks';
 import MultiSelectBar from '@/components/MultiSelectBar.vue';
 import {
   isDownloadableTrack,
@@ -63,12 +70,13 @@ export default {
   name: 'DailyTracks',
   components: {
     TrackList,
-    ButtonTwoTone,
+    TrackHeader,
     MultiSelectBar,
   },
   data() {
     return {
       show: false,
+      query: '',
       selectionMode: false,
       selectedTrackIds: [],
     };
@@ -78,8 +86,11 @@ export default {
     isTauri() {
       return process.env.IS_TAURI === true;
     },
+    filteredTracks() {
+      return filterTracks(this.dailyTracks, this.query);
+    },
     downloadableTracks() {
-      return (this.dailyTracks || []).filter(isDownloadableTrack);
+      return this.filteredTracks.filter(isDownloadableTrack);
     },
     selectedTrackObjects() {
       const set = new Set((this.selectedTrackIds || []).map(String));
@@ -125,16 +136,34 @@ export default {
   },
   methods: {
     ...mapMutations(['updateDailyTracks']),
-    loadDailyTracks() {
-      dailyRecommendTracks().then(result => {
-        this.updateDailyTracks(result.data.dailySongs);
-        if (this._progressTimer) {
-          clearTimeout(this._progressTimer);
-          this._progressTimer = null;
+    async loadDailyTracks() {
+      this.show = false;
+      const accountId = this.data.user?.userId;
+      try {
+        const result = await dailyRecommendTracks();
+        if (isAccountLoggedIn() && this.data.user?.userId === accountId) {
+          this.updateDailyTracks(
+            result.data.dailySongs.filter(track => track?.id)
+          );
         }
+      } catch {
+        this.$store.dispatch('showToast', '每日推荐加载失败，请稍后重试');
+      } finally {
+        clearTimeout(this._progressTimer);
         NProgress.done();
         this.show = true;
-      });
+      }
+    },
+    playAll(shuffle) {
+      const ids = this.filteredTracks.map(track => track.id);
+      if (!ids.length) return;
+      this.player.shuffle = shuffle;
+      this.player.replacePlaylist(
+        ids,
+        '/daily/songs',
+        'url',
+        shuffle ? 'first' : ids[0]
+      );
     },
     toggleSelectionMode() {
       if (this.selectionMode) this.exitSelectionMode();
@@ -178,75 +207,8 @@ export default {
 </script>
 
 <style lang="scss" scoped>
-.special-playlist {
-  margin-top: 192px;
-  margin-bottom: 128px;
-  border-radius: 1.25em;
-  text-align: center;
-
-  @keyframes letterSpacing4 {
-    from {
-      letter-spacing: 0px;
-    }
-
-    to {
-      letter-spacing: 4px;
-    }
-  }
-
-  @keyframes letterSpacing1 {
-    from {
-      letter-spacing: 0px;
-    }
-
-    to {
-      letter-spacing: 1px;
-    }
-  }
-
-  .title {
-    font-size: 84px;
-    line-height: 1.05;
-    font-weight: 700;
-    text-transform: uppercase;
-
-    letter-spacing: 4px;
-    animation-duration: 0.8s;
-    animation-name: letterSpacing4;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-    // background-image: linear-gradient(
-    //   225deg,
-    //   var(--color-primary),
-    //   var(--color-primary)
-    // );
-
-    img {
-      height: 78px;
-      border-radius: 0.125em;
-      margin-right: 24px;
-    }
-  }
-  .subtitle {
-    font-size: 18px;
-    letter-spacing: 1px;
-    margin: 28px 0 54px 0;
-    animation-duration: 0.8s;
-    animation-name: letterSpacing1;
-    text-transform: uppercase;
-    color: var(--color-text);
-  }
-  .buttons {
-    margin-top: 32px;
-    display: flex;
-    justify-content: center;
-    button {
-      margin-right: 16px;
-    }
-  }
-}
-
-.gradient {
-  background: linear-gradient(to left, #dd2476, #ff512f);
+@use '@/components/cirrus/trackTable';
+.empty button {
+  color: var(--color-primary);
 }
 </style>

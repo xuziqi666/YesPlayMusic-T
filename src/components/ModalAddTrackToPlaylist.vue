@@ -20,8 +20,10 @@
         @click="addTrackToPlaylist(playlist.id)"
       >
         <img
+          v-cached-image:medium="
+            $filters.resizeImage(playlist.coverImgUrl, 224)
+          "
           decoding="async"
-          :src="$filters.resizeImage(playlist.coverImgUrl, 224)"
           loading="lazy"
         />
         <div class="info">
@@ -35,6 +37,7 @@
 
 <script>
 import { mapActions, mapMutations, mapState } from 'vuex';
+import { vCachedImage } from '@/utils/imageCache';
 import Modal from '@/components/Modal.vue';
 import locale from '@/locale';
 import { addOrRemoveTrackFromPlaylist } from '@/api/playlist';
@@ -45,6 +48,7 @@ import {
 
 export default {
   name: 'ModalAddTrackToPlaylist',
+  directives: { cachedImage: vCachedImage },
   components: {
     Modal,
   },

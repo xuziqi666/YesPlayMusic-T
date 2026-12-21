@@ -7,7 +7,11 @@
         @mouseleave="hoverVideoID = 0"
         @click="goToMv(getID(mv))"
       >
-        <img decoding="async" :src="getUrl(mv)" loading="lazy" />
+        <img
+          v-cached-image:medium="getUrl(mv)"
+          decoding="async"
+          loading="lazy"
+        />
         <transition name="fade">
           <div
             v-show="hoverVideoID === getID(mv)"
@@ -36,8 +40,11 @@
 </template>
 
 <script>
+import { vCachedImage } from '@/utils/imageCache';
+
 export default {
   name: 'CoverVideo',
+  directives: { cachedImage: vCachedImage },
   props: {
     mvs: Array,
     subtitle: {

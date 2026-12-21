@@ -3,7 +3,7 @@
  * 纯函数实现，无浏览器全局强依赖，便于单元测试与缓存层/播放器共用。
  */
 
-export const QUALITY_TO_LEVEL = {
+const QUALITY_TO_LEVEL = {
   auto: 'hires',
   highest: 'hires',
   128000: 'standard',
@@ -92,7 +92,7 @@ export const LEVEL_DISPLAY_LABELS = {
   standard: '128K',
 };
 
-export const DOWNGRADE_LEVEL_CHAIN = ['hires', 'lossless', 'exhigh'];
+const DOWNGRADE_LEVEL_CHAIN = ['hires', 'lossless', 'exhigh'];
 
 const HIRES_LEVELS = new Set(['hires', 'jymaster', 'sky', 'jyeffect']);
 
@@ -169,7 +169,7 @@ export function isAutoQualitySetting(quality) {
   return key === 'auto' || key === 'highest';
 }
 
-export function hasTrackQualityMetadata(track) {
+function hasTrackQualityMetadata(track) {
   if (!track || typeof track !== 'object') return false;
   if (
     Object.prototype.hasOwnProperty.call(track, 'hr') ||
@@ -624,6 +624,18 @@ export function formatQualityBadge(source, bitRate, ext = '', level = '') {
     .trim()
     .toLowerCase();
   const formatUpper = normExt ? normExt.toUpperCase() : '';
+
+  if (source === 'qq') {
+    const detail = ['QQ 音乐', formatUpper, kbps ? `${kbps} kbps` : ''];
+    return {
+      label: formatUpper ? `QQ·${formatUpper}` : 'QQ 音乐',
+      source,
+      bitRate: br,
+      format: formatUpper,
+      level: '',
+      detail: detail.filter(Boolean).join(' · '),
+    };
+  }
 
   if (source === 'local') {
     const fmt = formatUpper || 'LOCAL';

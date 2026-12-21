@@ -17,7 +17,7 @@
         </button>
       </div>
       <img
-        :src="imageUrl"
+        v-cached-image:medium="imageUrl"
         :style="imageStyles"
         loading="lazy"
         decoding="async"
@@ -36,8 +36,11 @@
 
 <script>
 import { getBlurredImage, peekBlurredImage } from '@/utils/blurImage';
+import { vCachedImage } from '@/utils/imageCache';
+import { powerState } from '@/utils/powerState';
 
 export default {
+  directives: { cachedImage: vCachedImage },
   props: {
     id: { type: Number, required: true },
     type: { type: String, required: true },
@@ -55,7 +58,6 @@ export default {
     return {
       focus: false,
       preblurredShadowUrl: '',
-      shadowBlurSeq: 0,
     };
   },
   computed: {
@@ -75,12 +77,17 @@ export default {
       return styles;
     },
     shadowSourceUrl() {
+      if (powerState.releaseImages) return '';
       return (
         this.imageUrl?.replace(
           /([?&]param=)\d+y\d+/i,
           (_, prefix) => `${prefix}128y128`
         ) || ''
       );
+    },
+    shadowRequest() {
+      if (!this.alwaysShowShadow || powerState.releaseImages) return '';
+      return powerState.level >= 2 ? null : this.shadowSourceUrl;
     },
     shadowStyles() {
       let styles = {};
@@ -91,27 +98,26 @@ export default {
     },
   },
   watch: {
-    shadowSourceUrl: {
+    shadowRequest: {
       immediate: true,
-      handler(url) {
-        if (!this.alwaysShowShadow || !url) {
+      handler(url, previous, onCleanup) {
+        if (url === null) return;
+        if (!url) {
           this.preblurredShadowUrl = '';
           return;
         }
-        const seq = ++this.shadowBlurSeq;
-        const cached = peekBlurredImage(url, {
-          size: 128,
-          blur: 8,
-          mode: 'shadow',
-        });
+        const options = { size: 128, blur: 8, mode: 'shadow' };
+        const cached = peekBlurredImage(url, options);
         if (cached !== undefined) {
           this.preblurredShadowUrl = cached || '';
           return;
         }
         this.preblurredShadowUrl = '';
-        getBlurredImage(url, { size: 128, blur: 8, mode: 'shadow' }).then(
+        const controller = new AbortController();
+        onCleanup(() => controller.abort());
+        getBlurredImage(url, { ...options, signal: controller.signal }).then(
           blurred => {
-            if (seq !== this.shadowBlurSeq) return;
+            if (controller.signal.aborted) return;
             this.preblurredShadowUrl = blurred || '';
           }
         );

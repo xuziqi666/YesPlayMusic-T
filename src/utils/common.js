@@ -4,7 +4,7 @@ import { refreshBackdropMask } from '@/utils/backdropMask';
 import { isAndroidEnv, syncAndroidStatusBar } from '@/utils/mobile';
 import store from '@/store';
 
-export function isTrackPlayable(track) {
+function isTrackPlayable(track) {
   let result = {
     playable: true,
     reason: '',
@@ -109,7 +109,7 @@ export function dailyTask() {
 const DEFAULT_APP_FONT_STACK =
   "'Barlow', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, Helvetica Neue, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Hiragino Sans', 'Yu Gothic UI', 'Meiryo', 'Noto Sans JP', 'PingFang SC', 'Microsoft YaHei', 'Source Han Sans SC', 'Noto Sans CJK SC', 'WenQuanYi Micro Hei', 'Segoe UI', 'Leelawadee UI', 'Tahoma', 'Arial', sans-serif, 'microsoft uighur'";
 
-export function sanitizeFontFamily(raw) {
+function sanitizeFontFamily(raw) {
   const cleaned = String(raw ?? '')
     .replace(/[;{}<>\\]/g, '')
     .trim();
@@ -248,6 +248,9 @@ export function changeAppearance(appearance, windowBackdrop) {
       : 'light';
   }
   document.body.setAttribute('data-theme', appearance);
+  const preset = store?.state?.settings?.themePreset;
+  if (preset && !isAndroidEnv()) document.body.dataset.preset = preset;
+  else delete document.body.dataset.preset;
   document
     .querySelector('meta[name="theme-color"]')
     ?.setAttribute('content', appearance === 'dark' ? '#222' : '#fff');
@@ -352,6 +355,11 @@ export function formatTrackTime(value) {
   let min = ~~(value / 60);
   let sec = (~~(value % 60)).toString().padStart(2, '0');
   return `${min}:${sec}`;
+}
+
+export function formatPlayerTime(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 1) return '00:00';
+  return formatTrackTime(Math.floor(seconds)).padStart(5, '0');
 }
 
 export function getTrackSubTitle(track, preferAlias = false) {

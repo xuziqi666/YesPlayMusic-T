@@ -1,4 +1,6 @@
 import { defineAsyncComponent } from 'vue';
+import '@/assets/css/cirrus.scss';
+import '@/assets/css/presets.scss';
 import Scrollbar from '@/components/Scrollbar.vue';
 import Navbar from '@/components/Navbar.vue';
 import Player from '@/components/Player.vue';

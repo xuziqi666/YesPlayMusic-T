@@ -1110,7 +1110,7 @@ fn ensure_worker() -> &'static WorkerChannels {
         let (high_tx, high_rx) = mpsc::channel::<WorkerCommand>(32);
         let (low_tx, low_rx) = mpsc::channel::<WorkerCommand>(128);
         std::thread::Builder::new()
-            .name("ypm-lx-quickjs".to_string())
+            .name("cirrus-lx-quickjs".to_string())
             .spawn(move || {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -1119,7 +1119,7 @@ fn ensure_worker() -> &'static WorkerChannels {
                 let local = tokio::task::LocalSet::new();
                 rt.block_on(local.run_until(worker_loop(high_rx, low_rx)));
             })
-            .expect("spawn ypm-lx-quickjs thread");
+            .expect("spawn cirrus-lx-quickjs thread");
         WorkerChannels { high_tx, low_tx }
     })
 }
@@ -2601,7 +2601,7 @@ async fn unload_runtime() {
 // 音质档位映射 & 供播放器 / 下载引擎共用的 wy 音源解析入口
 // =========================================================================
 
-/// 将 YesPlayMusic-T 的音质 level 映射为 LX 规范候选音质链（从高到低降级）
+/// 将 Cirrus 的音质 level 映射为 LX 规范候选音质链（从高到低降级）
 pub fn map_level_to_lx_qualities(target_level: &str, supported: &[String]) -> Vec<String> {
     let norm = target_level.trim().to_ascii_lowercase();
     let desired: &[&str] = match norm.as_str() {
@@ -2652,7 +2652,7 @@ fn format_interval(duration_ms: u64) -> String {
     format!("{mins:02}:{secs:02}")
 }
 
-/// 将 YesPlayMusic-T 的网易云 track JSON 构造成 LX 标准 `wy` 源 `musicInfo`
+/// 将 Cirrus 的网易云 track JSON 构造成 LX 标准 `wy` 源 `musicInfo`
 pub fn build_wy_music_info(track: &Value) -> Result<Value, String> {
     let song_id = match track.get("id") {
         Some(Value::Number(n)) => n.to_string(),
@@ -3045,20 +3045,6 @@ pub async fn lx_import_url(app: AppHandle, url: String) -> Result<Value, String>
         .to_string();
 
     import_and_activate(&app, raw_script, &fallback_name, trimmed).await
-}
-
-#[tauri::command]
-pub async fn lx_import_text(
-    app: AppHandle,
-    content: String,
-    file_name: Option<String>,
-) -> Result<Value, String> {
-    let fallback = file_name
-        .as_deref()
-        .unwrap_or("粘贴导入音源")
-        .trim_end_matches(".js")
-        .to_string();
-    import_and_activate(&app, content, &fallback, String::new()).await
 }
 
 #[tauri::command]

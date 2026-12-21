@@ -132,6 +132,16 @@ const routes = [
       savePosition: true,
     },
   },
+  ...(process.env.IS_TAURI && !mobileState.isAndroid
+    ? [
+        {
+          path: '/local',
+          name: 'local',
+          component: () => import('@/views/localMusic.vue'),
+          props: { standalone: true },
+        },
+      ]
+    : []),
   {
     path: '/library/liked-songs',
     name: 'likedSongs',
@@ -193,7 +203,10 @@ const router = createRouter({
 router.beforeEach((to, from, next) => {
   lastNavigationWasPop = pendingPopNavigation;
   pendingPopNavigation = false;
-  if (to.meta.requireAccountLogin) {
+  if (
+    to.meta.requireAccountLogin ||
+    (to.name === 'library' && to.query.tab === 'cloudDisk')
+  ) {
     if (isAccountLoggedIn()) {
       next();
     } else {

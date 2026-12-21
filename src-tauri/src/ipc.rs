@@ -152,7 +152,30 @@ pub async fn ipc_send(
     let _ = &window;
 
     match channel.as_str() {
+        #[cfg(windows)]
+        "getPowerState" if window.label() == "main" => {
+            return Ok(serde_json::json!(crate::power::snapshot(&app)));
+        }
+        #[cfg(windows)]
+        "powerActivity" if window.label() == "main" => crate::power::activity(&app),
+        #[cfg(windows)]
+        "powerPrepared" if window.label() == "main" => {
+            if let Some(revision) = args.first().and_then(Value::as_u64) {
+                crate::power::prepared(&app, revision);
+            }
+        }
         // ---- 窗口控制（仅桌面端生效）----
+        #[cfg(target_os = "windows")]
+        "mainWindowReady" if window.label() == "main" => {
+            let main = app.clone();
+            app.run_on_main_thread(move || crate::finish_startup(&main))
+                .map_err(|err| err.to_string())?;
+        }
+        #[cfg(windows)]
+        "mainWindowPainted" if window.label() == "main" => {
+            app.run_on_main_thread(move || crate::reveal_first_frame(&window))
+                .map_err(|err| err.to_string())?;
+        }
         #[cfg(desktop)]
         "minimize" => {
             // 投递到 Win32 主线程异步执行最小化，避免占用 Tokio 工作线程或跨线程同步等待 WM_SIZE
@@ -301,6 +324,25 @@ pub async fn ipc_send(
                     };
                     let shortcuts_on = enabled(&incoming, "enableGlobalShortcut");
                     let progress_on = enabled(&incoming, "enableTaskbarProgress");
+                    #[cfg(windows)]
+                    if ["smartPower", "fullscreenPower", "occlusionPower", "releaseBackgroundImages", "traySuspend"]
+                        .iter().any(|key| enabled(&incoming, key) != enabled(&_previous, key)) {
+                        crate::power::changed();
+                        if crate::power::suspension_enabled(&app) {
+                            crate::schedule_tray_suspend(&app);
+                        } else {
+                            let main = app.clone();
+                            let _ = app.run_on_main_thread(move || {
+                                crate::resume_webview(&main);
+                                if let Some(win) = main.get_webview_window("main") {
+                                    crate::set_main_webview_memory_low(&win, false);
+                                }
+                            });
+                        }
+                    }
+                    if incoming.get("animationFps") != _previous.get("animationFps") && osd::is_open(&app) {
+                        let _ = app.emit_to("lyrics", "osd-config", osd::config(&app));
+                    }
                     if progress_on != enabled(&_previous, "enableTaskbarProgress") {
                         crate::taskbar::set_progress_enabled(&app, progress_on);
                     }
@@ -539,14 +581,7 @@ pub async fn ipc_send(
                     other => other,
                 }
                 .to_string();
-                crate::dispatch_after_resume(&app, move |app| {
-                    if let Some(win) = app.get_webview_window("main") {
-                        let _ = win.emit(
-                            "media-control",
-                            serde_json::json!([{ "action": cmd }]),
-                        );
-                    }
-                });
+                crate::dispatch_media_control(&app, serde_json::json!({ "action": cmd }));
             }
         }
 
@@ -736,6 +771,7 @@ fn merge_player_state(previous: &mut Value, incoming: Value) {
 pub(crate) fn player_is_busy(state: &Value) -> bool {
     state.get("playing") == Some(&Value::Bool(true))
         || state.get("loading") == Some(&Value::Bool(true))
+        || state.get("pendingTasks") == Some(&Value::Bool(true))
 }
 
 /// 保存增量播放状态供 /player 查询，桌面媒体控件和歌词窗口使用合并后的状态。
@@ -743,6 +779,10 @@ pub(crate) fn player_is_busy(state: &Value) -> bool {
 pub async fn update_player_state(app: AppHandle, state: Value) {
     #[cfg(desktop)]
     let _sync = PLAYER_SYNC.lock().await;
+    #[cfg(windows)]
+    if crate::native_audio::background_active() != (state.get("nativeBackground") == Some(&Value::Bool(true))) {
+        return;
+    }
     let mut previous = crate::server::PLAYER_STATE
         .lock()
         .unwrap_or_else(|e| e.into_inner());

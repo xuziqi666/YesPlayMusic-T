@@ -8,6 +8,8 @@
  * 使浮层直接透出真实的 Win11 DWM 材质且零文字重影；自定义壁纸与默认模式下自动跳过。
  */
 
+import { powerState } from '@/utils/powerState';
+
 let hostEl = null;
 const cutouts = new Map();
 let rafId = 0;
@@ -65,7 +67,8 @@ function buildRoundedHole(rect, mainRect, radius) {
 function isViewportHidden() {
   return (
     typeof document !== 'undefined' &&
-    (document.hidden ||
+    (powerState.level >= 2 ||
+      document.hidden ||
       (typeof window !== 'undefined' &&
         (window.innerWidth <= 0 || window.innerHeight <= 0)))
   );
@@ -114,7 +117,7 @@ function applyMaskNow() {
 }
 
 function scheduleRefresh() {
-  if (rafId) return;
+  if (rafId || isViewportHidden()) return;
   rafId = requestAnimationFrame(() => {
     rafId = 0;
     applyMaskNow();
@@ -199,9 +202,19 @@ export function createBackdropMaskTracker(
 
   const start = (durationMs = defaultDurationMs) => {
     stop();
+    if (isViewportHidden() || !isSystemBackdropOnly()) return;
     const endAt = performance.now() + durationMs;
+    let lastFrame = 0;
     const tick = now => {
-      refreshBackdropMask(true);
+      if (isViewportHidden()) return;
+      if (
+        !powerState.fps ||
+        now >= endAt ||
+        now - lastFrame >= 1000 / powerState.fps - 1
+      ) {
+        refreshBackdropMask(true);
+        lastFrame = now;
+      }
       if (now < endAt) {
         maskTrackRaf = requestAnimationFrame(tick);
       } else {

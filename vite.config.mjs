@@ -18,6 +18,9 @@ export default defineConfig(({ mode }) => {
   const isAndroid =
     process.env.TAURI_ENV_PLATFORM === 'android' ||
     Boolean(process.env.TAURI_ANDROID);
+  const targetPlatform = process.env.TAURI_ENV_PLATFORM || process.platform;
+  const isWindowsTauri =
+    isTauri && !isAndroid && ['windows', 'win32'].includes(targetPlatform);
   const devPort = isTauri
     ? Number(new URL(tauriConf.build.devUrl).port)
     : Number(env.DEV_SERVER_PORT || 8080);
@@ -43,8 +46,10 @@ export default defineConfig(({ mode }) => {
       extensions: ['.mjs', '.js', '.ts', '.jsx', '.tsx', '.json', '.vue'],
     },
     define: {
+      'import.meta.env.VITE_APP_NAME': JSON.stringify(tauriConf.productName),
       'process.env.IS_ELECTRON': JSON.stringify(isTauri),
       'process.env.IS_TAURI': JSON.stringify(isTauri),
+      'process.env.IS_WINDOWS_TAURI': JSON.stringify(isWindowsTauri),
       'process.env.IS_ANDROID': JSON.stringify(isAndroid),
       'process.env.NODE_ENV': JSON.stringify(
         mode === 'production' ? 'production' : 'development'
@@ -85,6 +90,7 @@ export default defineConfig(({ mode }) => {
       host: '127.0.0.1',
       port: devPort,
       strictPort: isTauri,
+      watch: { ignored: ['**/src-tauri/target/**'] },
       warmup: {
         clientFiles: ['./src/main.js', './src/App.vue'],
       },
@@ -106,6 +112,10 @@ export default defineConfig(({ mode }) => {
                 changeOrigin: true,
               },
               '/audio-proxy': {
+                target: 'http://127.0.0.1:27232',
+                changeOrigin: true,
+              },
+              '^/player(?:\\?|$)': {
                 target: 'http://127.0.0.1:27232',
                 changeOrigin: true,
               },

@@ -3,7 +3,7 @@
     <div class="artist-info">
       <div class="head">
         <img
-          :src="$filters.resizeImage(artist.img1v1Url, 512)"
+          v-cached-image:large="$filters.resizeImage(artist.img1v1Url, 512)"
           loading="lazy"
         />
       </div>
@@ -78,7 +78,7 @@
             @mouseleave="mvHover = false"
             @click="goToMv(latestMV.id)"
           >
-            <img :src="latestMV.coverUrl" loading="lazy" />
+            <img v-cached-image:medium="latestMV.coverUrl" loading="lazy" />
             <transition name="fade">
               <div
                 v-show="mvHover"
@@ -181,6 +181,7 @@
 
 <script>
 import { mapActions, mapState } from 'vuex';
+import { vCachedImage } from '@/utils/imageCache';
 import {
   getArtist,
   getArtistAlbum,
@@ -203,6 +204,7 @@ import Modal from '@/components/Modal.vue';
 
 export default {
   name: 'Artist',
+  directives: { cachedImage: vCachedImage },
   components: {
     Cover,
     ButtonTwoTone,

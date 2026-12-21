@@ -28,7 +28,7 @@ export default {
   showQueueDrawer: false,
   showDownloadDrawer: false,
   enableScrolling: true,
-  title: 'YesPlayMusic-T',
+  title: import.meta.env.VITE_APP_NAME,
   downloadState: {
     config: {
       dir: '',
@@ -84,6 +84,7 @@ export default {
   localMusic: {
     dirs: [],
     tracks: [],
+    loaded: false,
     loading: false,
   },
   liked: {
@@ -120,6 +121,9 @@ export default {
   dailyTracks: [],
   lastfm: safeParseStorage('lastfm', {}),
   player: null,
-  settings: safeParseStorage('settings', initLocalStorage.settings),
+  settings: {
+    ...initLocalStorage.settings,
+    ...safeParseStorage('settings', {}),
+  },
   data: safeParseStorage('data', initLocalStorage.data),
 };

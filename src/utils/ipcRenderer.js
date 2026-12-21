@@ -1,5 +1,6 @@
 import store from '@/store';
 import { authGetSession } from '@/api/lastfm';
+import { runForegroundCommand } from '@/utils/powerState';
 
 const player = store.state.player;
 
@@ -14,6 +15,10 @@ export function ipcRenderer(vueInstance) {
   // ipc message channel
   const electron = window.require('electron');
   const ipcRenderer = electron.ipcRenderer;
+  const onPlayerCommand = (channel, listener) =>
+    ipcRenderer.on(channel, (...args) =>
+      runForegroundCommand(() => listener(...args))
+    );
 
   // listens to the main process 'changeRouteTo' event and changes the route from
   // inside this Vue instance, according to what path the main process requires.
@@ -38,12 +43,12 @@ export function ipcRenderer(vueInstance) {
     }
   });
 
-  ipcRenderer.on('play', () => {
+  onPlayerCommand('play', () => {
     player.playOrPause();
   });
 
   // 统一强类型媒体控制事件（SMTC / 任务栏缩略图按钮 / 桌面歌词共用，彻底取代 Rust win.eval）
-  ipcRenderer.on('media-control', (_event, payload) => {
+  onPlayerCommand('media-control', (_event, payload) => {
     const action = typeof payload === 'string' ? payload : payload?.action;
     if (!action) return;
     if (action === 'play') {
@@ -66,7 +71,7 @@ export function ipcRenderer(vueInstance) {
     }
   });
 
-  ipcRenderer.on('next', () => {
+  onPlayerCommand('next', () => {
     if (player.isPersonalFM) {
       player.playNextFMTrack();
     } else {
@@ -74,33 +79,33 @@ export function ipcRenderer(vueInstance) {
     }
   });
 
-  ipcRenderer.on('previous', () => {
+  onPlayerCommand('previous', () => {
     player.playPrevTrack();
   });
 
-  ipcRenderer.on('increaseVolume', () => {
+  onPlayerCommand('increaseVolume', () => {
     if (player.volume + 0.1 >= 1) {
       return (player.volume = 1);
     }
     player.volume += 0.1;
   });
 
-  ipcRenderer.on('decreaseVolume', () => {
+  onPlayerCommand('decreaseVolume', () => {
     if (player.volume - 0.1 <= 0) {
       return (player.volume = 0);
     }
     player.volume -= 0.1;
   });
 
-  ipcRenderer.on('like', () => {
+  onPlayerCommand('like', () => {
     store.dispatch('likeATrack', player.currentTrack.id);
   });
 
-  ipcRenderer.on('repeat', () => {
+  onPlayerCommand('repeat', () => {
     player.switchRepeatMode();
   });
 
-  ipcRenderer.on('shuffle', () => {
+  onPlayerCommand('shuffle', () => {
     player.switchShuffle();
   });
 
@@ -119,7 +124,7 @@ export function ipcRenderer(vueInstance) {
     });
   });
 
-  ipcRenderer.on('setPosition', (event, position) => {
+  onPlayerCommand('setPosition', (event, position) => {
     player._howler.seek(position);
   });
 

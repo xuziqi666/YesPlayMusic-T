@@ -190,9 +190,10 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         });
     };
     match event.id().as_ref() {
-        "play" => emit("play"),
-        "previous" => emit("previous"),
-        "next" => emit("next"),
+        "play" => crate::dispatch_media_control(app, serde_json::json!({ "action": "toggle" })),
+        action @ ("previous" | "next") => {
+            crate::dispatch_media_control(app, serde_json::json!({ "action": action }));
+        }
         "repeat" => emit("repeat"),
         "like" => emit("like"),
         "osd" => crate::osd::toggle(app),
@@ -206,7 +207,7 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
     let menu = build_menu(app)?;
 
     let mut builder = TrayIconBuilder::with_id("main")
-        .tooltip("YesPlayMusic-T")
+        .tooltip(crate::APP_NAME)
         .menu(&menu)
         // 左键不弹菜单（弹菜单走右键），左键单独处理为显示窗口
         .show_menu_on_left_click(false)

@@ -1,6 +1,6 @@
-# YesPlayMusic-T Tauri 版（Windows）
+# Cirrus Tauri 版（Windows）
 
-YesPlayMusic-T 是面向 Windows 10/11 的 Tauri 2 + Vue 3.5 + Vite 6 桌面重构版，本文档涵盖 Tauri 端架构、原生集成与桌面歌词设计。
+Cirrus 是面向 Windows 10/11 的 Tauri 2 + Vue 3.5 + Vite 6 桌面重构版，本文档涵盖 Tauri 端架构、原生集成与桌面歌词设计。
 
 ## 环境要求
 

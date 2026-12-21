@@ -98,7 +98,7 @@ export function initFullscreenSync() {
   });
 }
 
-export function exitFullscreen() {
+function exitFullscreen() {
   initFullscreenSync();
   if (process.env.IS_TAURI) {
     if (!ipcRenderer?.invoke) {
