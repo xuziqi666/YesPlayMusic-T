@@ -77,12 +77,28 @@ jobs:
           workspaces: src-tauri
           key: windows-${{ matrix.arch }}
 
+      - name: 暴露 x64 原生音频 DLL
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          $nativeDir = (Resolve-Path 'src-tauri/native/x64').Path
+          Add-Content -Path $env:GITHUB_PATH -Value $nativeDir
+          $env:PATH = "$nativeDir;$env:PATH"
+          Get-ChildItem $nativeDir -File | Select-Object Name, Length
+
       - name: 前端代码规范检查
         if: matrix.arch == 'x64'
         run: pnpm lint
 
       - name: 运行 Rust 测试 (${{ matrix.arch }})
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }}
+        shell: pwsh
+        run: |
+          $cargoArgs = @('--locked', '--manifest-path', 'src-tauri/Cargo.toml', '--target', '${{ matrix.target }}')
+          if ('${{ matrix.arch }}' -eq 'arm64') {
+            cargo test @cargoArgs -- --skip native_audio::bass::tests::native_mixer_transport_and_gapless_handoff
+          } else {
+            cargo test @cargoArgs
+          }
 
       - name: 构建 Tauri NSIS 安装包 (${{ matrix.arch }})
         run: pnpm tauri build --target ${{ matrix.target }}
