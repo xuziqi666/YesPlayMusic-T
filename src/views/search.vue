@@ -10,7 +10,7 @@
       <div v-show="artists.length > 0" class="artists">
         <div v-show="artists.length > 0" class="section-title"
           >{{ $t('search.artist')
-          }}<router-link :to="`/search/${keywords}/artists`">{{
+          }}<router-link :to="moreLink('artists')">{{
             $t('home.seeMore')
           }}</router-link></div
         >
@@ -25,7 +25,7 @@
       <div class="albums">
         <div v-show="albums.length > 0" class="section-title"
           >{{ $t('search.album')
-          }}<router-link :to="`/search/${keywords}/albums`">{{
+          }}<router-link :to="moreLink('albums')">{{
             $t('home.seeMore')
           }}</router-link></div
         >
@@ -44,11 +44,9 @@
     <div v-show="tracks.length > 0" class="tracks">
       <div class="section-title">
         {{ qqTerm === null ? $t('search.song') : 'QQ 音乐 · 单曲' }}
-        <router-link
-          v-if="qqTerm === null"
-          :to="`/search/${keywords}/tracks`"
-          >{{ $t('home.seeMore') }}</router-link
-        >
+        <router-link v-if="qqTerm === null" :to="moreLink('tracks')">{{
+          $t('home.seeMore')
+        }}</router-link>
       </div>
       <TrackList :tracks="tracks" type="tracklist" />
     </div>
@@ -56,7 +54,7 @@
     <div v-show="musicVideos.length > 0" class="music-videos">
       <div class="section-title"
         >{{ $t('search.mv')
-        }}<router-link :to="`/search/${keywords}/music-videos`">{{
+        }}<router-link :to="moreLink('music-videos')">{{
           $t('home.seeMore')
         }}</router-link></div
       >
@@ -66,7 +64,7 @@
     <div v-show="playlists.length > 0" class="playlists">
       <div class="section-title"
         >{{ $t('search.playlist')
-        }}<router-link :to="`/search/${keywords}/playlists`">{{
+        }}<router-link :to="moreLink('playlists')">{{
           $t('home.seeMore')
         }}</router-link></div
       >
@@ -159,6 +157,10 @@ export default {
   },
   methods: {
     ...mapActions(['showToast']),
+    moreLink(type) {
+      if (!this.keywords) return { name: 'search' };
+      return { name: 'searchType', params: { keywords: this.keywords, type } };
+    },
     async getData() {
       const seq = ++this.searchSeq;
       this.loaded = false;

@@ -128,7 +128,6 @@
 
 <script>
 import { mapActions, mapMutations, mapState } from 'vuex';
-import { addOrRemoveTrackFromPlaylist } from '@/api/playlist';
 import { cloudDiskTrackDelete } from '@/api/user';
 import { createDragAutoScroll } from '@/utils/dragAutoScroll';
 import { isAccountLoggedIn } from '@/utils/auth';
@@ -231,7 +230,12 @@ export default {
       default: false,
     },
   },
-  emits: ['reorder', 'update:selectedIds', 'enter-selection'],
+  emits: [
+    'reorder',
+    'update:selectedIds',
+    'enter-selection',
+    'remove-from-playlist',
+  ],
   data() {
     return {
       rightClickedTrack: {
@@ -772,19 +776,7 @@ export default {
         return;
       }
       if (confirm(`确定要从歌单删除 ${this.rightClickedTrack.name}？`)) {
-        let trackID = this.rightClickedTrack.id;
-        addOrRemoveTrackFromPlaylist({
-          op: 'del',
-          pid: this.id,
-          tracks: trackID,
-        }).then(data => {
-          this.showToast(
-            data.body.code === 200
-              ? locale.t('toast.removedFromPlaylist')
-              : data.body.message
-          );
-          this.$parent.removeTrack(trackID);
-        });
+        this.$emit('remove-from-playlist', this.rightClickedTrack.id);
       }
     },
     openQQSong() {

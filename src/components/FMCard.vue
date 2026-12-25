@@ -111,7 +111,7 @@ export default {
       this.$router.push({ path: '/album/' + this.track.album.id });
     },
     moveToFMTrash() {
-      this.player.moveToFMTrash();
+      this.player.moveToFMTrash(this.track.id);
     },
   },
 };

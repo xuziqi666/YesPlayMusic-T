@@ -3370,14 +3370,23 @@ fn recover_queue(app: &AppHandle) {
     let dl_root = resolve_download_root(app, &cfg);
     let canon_dl_root = fs::canonicalize(&dl_root).ok();
 
+    if recover_tasks(&mut loaded, canon_dl_root.as_deref(), &staging_dir(app)) {
+        if let Err(err) = persist_queue_snapshot(app, &loaded) {
+            eprintln!("[download] 下载队列恢复结果落盘失败: {err}");
+        }
+    }
+    COORDINATOR.lock().unwrap().tasks = loaded;
+}
+
+fn recover_tasks(loaded: &mut [DownloadTask], root: Option<&Path>, stage: &Path) -> bool {
     let mut active_parts = HashSet::new();
     let mut changed = false;
-    for task in &mut loaded {
+    for task in loaded {
         if task.status == "completed" && !task.raw_track.is_null() {
             task.raw_track = Value::Null;
             changed = true;
         }
-        changed |= recover_publish_task(task, canon_dl_root.as_deref());
+        changed |= recover_publish_task(task, root);
 
         if task.status == "publishing" && task.android_publish_state == "pending" {
             // Android 尚未完成系统媒体库发布：若私有暂存文件仍在则保留 pending 供前端启动续发
@@ -3404,22 +3413,26 @@ fn recover_queue(app: &AppHandle) {
             task.status = "paused".to_string();
             task.speed_bytes_per_sec = 0;
         }
-        if task.status == "paused" && !task.resume_part_file.is_empty() {
+        // 恢复后等待并发槽的任务仍引用上一次下载的断点文件。
+        if matches!(task.status.as_str(), "paused" | "queued") && !task.resume_part_file.is_empty()
+        {
             if Path::new(&task.resume_part_file).is_file() {
                 active_parts.insert(task.resume_part_file.clone());
             } else {
                 changed = true;
                 task.resume_part_file.clear();
+                task.resume_url.clear();
                 task.resume_final_url.clear();
                 task.resume_etag.clear();
                 task.resume_total_bytes = 0;
+                task.downloaded_bytes = 0;
+                task.percent = 0.0;
             }
         }
     }
 
-    // 清理无对应暂停任务的孤儿 .part / .ypm-tag-* 临时文件（staging 目录）
-    let stage = staging_dir(app);
-    if let Ok(entries) = fs::read_dir(&stage) {
+    // 清理无任务引用的孤儿 .part / .ypm-tag-* 临时文件（staging 目录）
+    if let Ok(entries) = fs::read_dir(stage) {
         for entry in entries.flatten() {
             let p = entry.path();
             if p.is_file() {
@@ -3431,12 +3444,7 @@ fn recover_queue(app: &AppHandle) {
         }
     }
 
-    if changed {
-        if let Err(err) = persist_queue_snapshot(app, &loaded) {
-            eprintln!("[download] 下载队列恢复结果落盘失败: {err}");
-        }
-    }
-    COORDINATOR.lock().unwrap().tasks = loaded;
+    changed
 }
 
 pub fn init(app: &AppHandle) {
@@ -4222,6 +4230,38 @@ mod tests {
             resume_part_file: String::new(),
             raw_track: Value::Null,
         }
+    }
+
+    #[test]
+    fn recovery_keeps_waiting_downloads_and_discards_orphans() {
+        let stage = std::env::temp_dir().join(format!(
+            "cirrus_queue_{}_{}",
+            std::process::id(),
+            now_secs()
+        ));
+        fs::create_dir(&stage).unwrap();
+        let mut tasks = Vec::new();
+        for status in ["queued", "paused", "downloading", "completed"] {
+            let mut task = sample_task();
+            task.status = status.into();
+            let part = stage.join(format!("{status}.part"));
+            fs::write(&part, b"part").unwrap();
+            task.resume_part_file = part.to_string_lossy().into_owned();
+            task.downloaded_bytes = 4;
+            tasks.push(task);
+        }
+        assert!(recover_tasks(&mut tasks, None, &stage));
+        assert_eq!(tasks[0].status, "queued");
+        assert_eq!(tasks[2].status, "paused");
+        for task in &tasks[..3] {
+            assert_eq!(fs::read(&task.resume_part_file).unwrap(), b"part");
+        }
+        assert!(!stage.join("completed.part").exists());
+        fs::remove_file(stage.join("queued.part")).unwrap();
+        assert!(recover_tasks(&mut tasks, None, &stage));
+        assert!(tasks[0].resume_part_file.is_empty());
+        assert_eq!(tasks[0].downloaded_bytes, 0);
+        fs::remove_dir_all(stage).unwrap();
     }
 
     #[test]

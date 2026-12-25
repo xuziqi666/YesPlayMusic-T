@@ -290,8 +290,7 @@ if (process.env.IS_TAURI) {
   let lastSentTrackKey = '';
   let lastSeenSeekGraceUntil = 0;
   let statePushInFlight = false;
-  const getCurrentTrack = player =>
-    player?._isPersonalFM ? player._personalFMTrack : player?._currentTrack;
+  const getCurrentTrack = player => player?._currentTrack;
   const buildTrackSummary = track => {
     if (!track || !track.name) return null;
     const rawArtists = Array.isArray(track.ar)

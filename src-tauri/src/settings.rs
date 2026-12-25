@@ -56,9 +56,11 @@ pub fn app_data_dir(app: &tauri::AppHandle) -> PathBuf {
         .clone()
 }
 
+#[derive(Clone)]
 pub struct Settings {
     data: Arc<Mutex<Value>>,
     path: Arc<PathBuf>,
+    writer: Arc<Mutex<()>>,
     dirty: Arc<AtomicBool>,
     notify: Arc<Notify>,
 }
@@ -119,52 +121,33 @@ pub fn atomic_write_bytes(path: &std::path::Path, bytes: &[u8]) -> Result<(), St
 
 impl Settings {
     pub fn load(app: &tauri::AppHandle) -> Self {
-        let dir = app_data_dir(app);
-        let path = Arc::new(dir.join("settings.json"));
+        let settings = Self::from_path(app_data_dir(app).join("settings.json"));
+        let background = settings.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                background.notify.notified().await;
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                if background.dirty.load(Ordering::Acquire) {
+                    let pending = background.clone();
+                    let _ = tokio::task::spawn_blocking(move || pending.flush_sync()).await;
+                }
+            }
+        });
+        settings
+    }
 
-        let data = fs::read_to_string(path.as_ref())
+    fn from_path(path: PathBuf) -> Self {
+        let data = fs::read_to_string(&path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| serde_json::json!({}));
 
-        let data = Arc::new(Mutex::new(data));
-        let dirty = Arc::new(AtomicBool::new(false));
-        let notify = Arc::new(Notify::new());
-
-        // 后台单写协程：将高频设置变更（如滑块拖拽、托盘切换、快捷键）合并防抖后在阻塞池原子落盘，
-        // 彻底避免在 Tokio worker 线程或 Win32 UI 主线程中阻塞 fsync / thread::sleep。
-        {
-            let data = Arc::clone(&data);
-            let path = Arc::clone(&path);
-            let dirty = Arc::clone(&dirty);
-            let notify = Arc::clone(&notify);
-            tauri::async_runtime::spawn(async move {
-                loop {
-                    notify.notified().await;
-                    tokio::time::sleep(Duration::from_millis(350)).await;
-                    if !dirty.swap(false, Ordering::AcqRel) {
-                        continue;
-                    }
-                    let serialized = {
-                        let guard = data.lock().unwrap_or_else(|e| e.into_inner());
-                        serde_json::to_string_pretty(&*guard).ok()
-                    };
-                    if let Some(text) = serialized {
-                        let path_clone = Arc::clone(&path);
-                        let _ = tokio::task::spawn_blocking(move || {
-                            let _ = atomic_write_bytes(path_clone.as_ref(), text.as_bytes());
-                        })
-                        .await;
-                    }
-                }
-            });
-        }
-
         Self {
-            data,
-            path,
-            dirty,
-            notify,
+            data: Arc::new(Mutex::new(data)),
+            path: Arc::new(path),
+            writer: Arc::new(Mutex::new(())),
+            dirty: Arc::new(AtomicBool::new(false)),
+            notify: Arc::new(Notify::new()),
         }
     }
 
@@ -180,24 +163,22 @@ impl Settings {
     fn save(&self, data: &Value) -> Result<(), String> {
         let text = serde_json::to_string_pretty(data)
             .map_err(|e| format!("序列化设置失败: {e}"))?;
-        let res = atomic_write_bytes(self.path.as_ref(), text.as_bytes());
-        if res.is_ok() {
-            self.dirty.store(false, Ordering::Release);
-        }
-        res
+        atomic_write_bytes(self.path.as_ref(), text.as_bytes())
     }
 
-    /// 进程退出前强制落盘所有待刷新的异步防抖写入
+    /// 后台保存与退出刷新共用写锁。先排队再取快照，落盘期间仍可更新内存。
     pub fn flush_sync(&self) {
-        if !self.dirty.swap(false, Ordering::AcqRel) {
-            return;
-        }
-        let text = {
-            let guard = self.lock_data();
-            serde_json::to_string_pretty(&*guard).ok()
+        let _writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let snapshot = {
+            let data = self.lock_data();
+            if !self.dirty.swap(false, Ordering::AcqRel) {
+                return;
+            }
+            data.clone()
         };
-        if let Some(text) = text {
-            let _ = atomic_write_bytes(self.path.as_ref(), text.as_bytes());
+        if let Err(err) = self.save(&snapshot) {
+            self.dirty.store(true, Ordering::Release);
+            eprintln!("[settings] 保存失败: {err}");
         }
     }
 
@@ -206,6 +187,7 @@ impl Settings {
     where
         F: FnOnce(Option<&Value>) -> Result<Value, String>,
     {
+        let _writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         let mut data = self.lock_data();
         let prev = data.get(key).cloned();
         let next = f(prev.as_ref())?;
@@ -218,6 +200,7 @@ impl Settings {
             }
             return Err(e);
         }
+        self.dirty.store(false, Ordering::Release);
         Ok(next)
     }
 
@@ -228,7 +211,6 @@ impl Settings {
             return settings;
         }
         let previous = std::mem::replace(&mut data["settings"], settings);
-        drop(data);
         self.schedule_save();
         previous
     }
@@ -263,24 +245,12 @@ impl Settings {
             return;
         }
         data[key] = value;
-        drop(data);
         self.schedule_save();
     }
 
     /// 带错误传播的顶层键原子落盘，失败时回滚内存快照
     pub fn try_set_root(&self, key: &str, value: Value) -> Result<(), String> {
-        let mut data = self.lock_data();
-        let prev = data.get(key).cloned();
-        data[key] = value;
-        if let Err(e) = self.save(&data) {
-            if let Some(old) = prev {
-                data[key] = old;
-            } else if let Some(obj) = data.as_object_mut() {
-                obj.remove(key);
-            }
-            return Err(e);
-        }
-        Ok(())
+        self.update_root_with(key, |_| Ok(value)).map(|_| ())
     }
 
     /// 原子修改顶层对象键中的单个字段（读改写在同一把锁内完成，异步防抖落盘）
@@ -290,7 +260,6 @@ impl Settings {
             data[root] = serde_json::json!({});
         }
         data[root][key] = value;
-        drop(data);
         self.schedule_save();
     }
 
@@ -301,7 +270,6 @@ impl Settings {
             data["settings"] = serde_json::json!({});
         }
         data["settings"][key] = value;
-        drop(data);
         self.schedule_save();
     }
 
@@ -320,8 +288,39 @@ impl Settings {
                     break;
                 }
             }
-            drop(data);
             self.schedule_save();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn failed_flush_preserves_pending_changes_and_rolls_back_failed_transaction() {
+        let dir = std::env::temp_dir().join(format!("cirrus_settings_{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let settings = Settings::from_path(path.clone());
+        settings
+            .try_set_root("downloadConfig", json!("old"))
+            .unwrap();
+        settings.set_setting("appearance", json!("dark"));
+
+        // 用同名目录模拟写入失败，随后恢复路径并执行退出刷新。
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        settings.flush_sync();
+        assert!(settings
+            .try_set_root("downloadConfig", json!("new"))
+            .is_err());
+        fs::remove_dir(&path).unwrap();
+        settings.flush_sync();
+        let reloaded = Settings::from_path(path);
+        assert_eq!(reloaded.get_setting("appearance"), Some(json!("dark")));
+        assert_eq!(reloaded.get_root("downloadConfig"), Some(json!("old")));
+        fs::remove_dir_all(dir).unwrap();
     }
 }

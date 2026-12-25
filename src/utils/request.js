@@ -45,13 +45,19 @@ function buildUrl(reqBase, reqUrl, params) {
 }
 
 export async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+  if (!(timeoutMs > 0)) return fetch(url, options);
+  // fetch 在收到响应头时就完成，信号需一直覆盖 text/json/blob 读取。
+  if (typeof AbortSignal.timeout === 'function') {
+    return fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
+  }
+  // 较旧的 WebView 没有 AbortSignal.timeout。
   const controller = new AbortController();
-  const timer =
-    timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, { ...options, signal: controller.signal });
-  } finally {
-    if (timer !== null) clearTimeout(timer);
+  } catch (err) {
+    clearTimeout(timer);
+    throw err;
   }
 }
 

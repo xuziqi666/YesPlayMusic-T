@@ -219,12 +219,6 @@ export default {
     ContextMenu,
     MultiSelectBar,
   },
-  beforeRouteUpdate(to, from, next) {
-    this.exitSelectionMode();
-    this.show = false;
-    this.loadData(to.params.id);
-    next();
-  },
   data() {
     return {
       show: false,
@@ -327,6 +321,7 @@ export default {
     this.exitSelectionMode();
   },
   created() {
+    // App 按 fullPath 缓存实例，切到其他专辑时由目标实例自行加载。
     this.loadData(this.$route.params.id);
   },
   methods: {

@@ -253,6 +253,7 @@ export default class {
     this._list = []; // 播放列表
     this._current = 0; // 当前播放歌曲在播放列表里的index
     this._shuffledList = []; // 被随机打乱的播放列表，随机播放模式下会使用此播放列表
+    this._shuffleOrder = []; // 每个随机队列项在原始列表中的索引，区分重复歌曲
     this._shuffledCurrent = 0; // 当前播放歌曲在随机列表里面的index
     this._playlistSource = { type: 'album', id: 123 }; // 当前播放列表的信息
     this._currentTrack = { id: 86827685 }; // 当前播放歌曲的详细信息
@@ -369,13 +370,18 @@ export default class {
       console.warn('shuffle: invalid args, must be Boolean');
       return;
     }
-    const anchor = this.list[this.current] ?? this.currentTrackID;
+    const anchor = this.shuffle
+      ? this._shuffleOrder[this.current]
+      : this.current;
     this._shuffle = shuffle;
     if (shuffle) {
       this._shuffleTheList(anchor);
+      this.current = this.list.length ? 0 : -1;
+    } else {
+      // 插播时仍以主队列中原来的位置为锚点。
+      this.current = anchor ?? -1;
+      this._setShuffleOrder([]);
     }
-    // 插播时仍以主队列中原来的位置为锚点。
-    this.current = this.list.findIndex(id => String(id) === String(anchor));
     this._invalidatePreloadIfNeeded();
   }
   get reversed() {
@@ -456,9 +462,7 @@ export default class {
     return duration > 1 ? duration - 1 : duration;
   }
   _seekHowler(targetTime, { explicit = true } = {}) {
-    const currentTrack = this._isPersonalFM
-      ? this._personalFMTrack
-      : this._currentTrack;
+    const currentTrack = this._currentTrack;
     const howlerDur = this._howler?.duration();
     const fallbackDur = (currentTrack?.dt || 0) / 1000;
     const maxDur =
@@ -725,6 +729,12 @@ export default class {
 
   _init() {
     this._loadSelfFromLocalStorage();
+    if (
+      this._isPersonalFM &&
+      String(this.currentTrackID) !== String(this._personalFMTrack?.id)
+    ) {
+      this._isPersonalFM = false;
+    }
     this._howler?.volume(this.volume);
     if (isDesktopTray()) {
       ipcRenderer?.on('native-background-release', (_, token) => {
@@ -751,16 +761,19 @@ export default class {
     this._setIntervals();
 
     // 初始化私人FM
-    if (
-      this._personalFMTrack.id === 0 ||
-      this._personalFMNextTrack.id === 0 ||
-      this._personalFMTrack.id === this._personalFMNextTrack.id
+    if (!this._personalFMTrack?.id) {
+      personalFM()
+        .then(result => {
+          if (this._personalFMTrack?.id || !result?.data?.[0]) return;
+          this._personalFMTrack = result.data[0];
+          this._personalFMNextTrack = result.data[1];
+        })
+        .catch(() => {});
+    } else if (
+      !this._personalFMNextTrack?.id ||
+      this._personalFMNextTrack.id === this._personalFMTrack.id
     ) {
-      personalFM().then(result => {
-        this._personalFMTrack = result.data[0];
-        this._personalFMNextTrack = result.data[1];
-        return this._personalFMTrack;
-      });
+      this._loadPersonalFMNextTrack();
     }
   }
   _setPlaying(isPlaying) {
@@ -898,6 +911,7 @@ export default class {
     }
   }
   _triggerSleepAction(action) {
+    this._pausePendingPlayback();
     if (this._sleepFadeOrigVolume !== null) {
       const orig = this._sleepFadeOrigVolume;
       this._sleepFadeOrigVolume = null;
@@ -962,6 +976,8 @@ export default class {
     if (
       cf <= 0 ||
       !this._playing ||
+      this._loading ||
+      this._currentPlayContext?.autoplay === false ||
       this._isPersonalFM ||
       this._repeatMode === 'one' ||
       this._sleepTimer?.mode === 'afterTrack'
@@ -973,7 +989,7 @@ export default class {
     const pos = typeof this._progress === 'number' ? this._progress : 0;
     if (!dur || dur < cf + 5) return;
     const remaining = dur - pos;
-    const trackKey = `${this.currentTrackID}:${this.current}`;
+    const trackKey = this._currentPlayContext?.seq ?? this.currentTrackID;
     if (
       remaining > 0.3 &&
       remaining <= cf &&
@@ -1275,16 +1291,48 @@ export default class {
     // 返回 [trackID, index]
     return [this.list[next], next];
   }
-  _shuffleTheList(firstTrackID) {
-    this._shuffledList = shuffle(this._list);
-    if (firstTrackID === 'first') return;
-    const index = this._shuffledList.findIndex(
-      id => String(id) === String(firstTrackID)
-    );
+  _setShuffleOrder(order) {
+    this._shuffleOrder = order;
+    this._shuffledList = order.map(index => this._list[index]);
+  }
+  _shuffleTheList(firstIndex) {
+    const order = shuffle(this._list.map((_, index) => index));
+    const index = order.indexOf(firstIndex);
     if (index > 0) {
-      const [first] = this._shuffledList.splice(index, 1);
-      this._shuffledList.unshift(first);
+      order.splice(index, 1);
+      order.unshift(firstIndex);
     }
+    this._setShuffleOrder(order);
+  }
+  _restoreShuffleOrder() {
+    if (!this.shuffle) return;
+    if (
+      this._shuffleOrder.length === this._list.length &&
+      this._shuffleOrder.length === this._shuffledList.length
+    )
+      return;
+    // 旧快照只保存两份 ID 列表。按各 ID 的出现顺序匹配，旧随机列表里已删除的项不再恢复。
+    const slots = new Map();
+    for (let i = this._shuffledList.length - 1; i >= 0; i--) {
+      const key = String(this._shuffledList[i]);
+      if (!slots.has(key)) slots.set(key, []);
+      slots.get(key).push(i);
+    }
+    const order = [];
+    const retained = [];
+    for (const id of this._list) {
+      const index = slots.get(String(id))?.pop();
+      if (index === undefined) continue;
+      order[index] = retained.length;
+      retained.push(id);
+    }
+    if (retained.length !== this._shuffledList.length) {
+      this._shuffleTheList(this._current);
+      this._shuffledCurrent = 0;
+      return;
+    }
+    this._list = retained;
+    this._setShuffleOrder(order);
   }
   _getScrobbleSource() {
     if (this._isPersonalFM) return 'fm';
@@ -1502,11 +1550,12 @@ export default class {
     }
   }
   _beginPendingTrack(id, stage = '正在加载歌曲…') {
-    if (id === undefined || id === null) return;
+    this._clearGaplessTimer();
     this._cancelPendingSwitch(false);
     this._loading = true;
-    this._pendingTrackId = id;
+    this._pendingTrackId = id === 'first' ? null : id;
     this._loadingStage = stage;
+    return ++this._switchSeq;
   }
   _handleUnplayableTrack(
     track,
@@ -1515,11 +1564,19 @@ export default class {
     toastMsg = ''
   ) {
     if (switchSeq !== this._switchSeq) return false;
+    const autoplay =
+      (this._pendingContext ?? this._currentPlayContext)?.autoplay !== false;
     this._cancelPendingSwitch(true);
+    // playerror 发生时旧曲可能已卸载，停止重试后播放栏也应反映实际状态。
+    if (this._playing && !this._howler?.playing()) this.pause();
     const fallback = isQQTrackId(track?.id)
       ? `QQ 音乐暂无可用音源，可右键在 QQ 音乐中打开 ${track.name || ''}`
       : `无法播放 ${track?.name || ''}`;
     const msg = toastMsg || fallback.trim();
+    if (!autoplay) {
+      if (msg) store.dispatch('showToast', msg);
+      return false;
+    }
     this._consecutiveFailures += 1;
     if (this._consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
       this._consecutiveFailures = 0;
@@ -1777,7 +1834,7 @@ export default class {
     }
   }
   async _handleMediaLoadError(errCode, howler) {
-    if (this._howler !== howler) return;
+    if (this._howler !== howler || this._loading) return;
     const track = this.currentTrack;
     if (!track?.id) return;
 
@@ -1793,7 +1850,6 @@ export default class {
     ctx.recovering = true;
 
     const resumeProgress = this.progress || 0;
-    const shouldAutoplay = ctx.autoplay !== false;
     const switchSeq = this._switchSeq;
     const isStale = () =>
       this._switchSeq !== switchSeq ||
@@ -1803,7 +1859,7 @@ export default class {
 
     try {
       if (isQQTrackId(track.id)) {
-        if (shouldAutoplay && !this._loading) {
+        if (ctx.autoplay) {
           this._handleUnplayableTrack(track, ctx.ifUnplayableThen, switchSeq);
         }
         return;
@@ -1816,8 +1872,8 @@ export default class {
             : '无法播放本地文件: 格式不受支持或文件已损坏';
         this._handleUnplayableTrack(
           track,
-          UNPLAYABLE_CONDITION.PLAY_NEXT_TRACK,
-          this._switchSeq,
+          ctx.ifUnplayableThen,
+          switchSeq,
           msg
         );
         return;
@@ -1859,7 +1915,7 @@ export default class {
           this._audioSourceMeta = fresh.audioSourceMeta;
           this._replaceBlobRecords(fresh.blobUrl);
           ctx.recovering = false;
-          this._playAudioSource(fresh.sourceUrl, shouldAutoplay);
+          this._playAudioSource(fresh.sourceUrl, ctx.autoplay);
           if (resumeProgress > 1) this._howler?.seek(resumeProgress);
           return;
         }
@@ -1885,10 +1941,7 @@ export default class {
           const downgraded = await this._resolveNeteaseSource(track, {
             levelOverride: nextLevel,
           }).catch(() => null);
-          if (
-            track.id !== this.currentTrackID ||
-            this._currentPlayContext?.seq !== ctxSeq
-          ) {
+          if (isStale()) {
             if (downgraded?.blobUrl) URL.revokeObjectURL(downgraded.blobUrl);
             return;
           }
@@ -1905,7 +1958,7 @@ export default class {
               `当前音质播放失败，已自动降级为 ${downgradedLabel}`
             );
             ctx.recovering = false;
-            this._playAudioSource(downgraded.sourceUrl, shouldAutoplay);
+            this._playAudioSource(downgraded.sourceUrl, ctx.autoplay);
             if (resumeProgress > 1) this._howler?.seek(resumeProgress);
             return;
           }
@@ -1923,10 +1976,7 @@ export default class {
         const lxSource = await this._resolveLxSource(track, {}).catch(
           () => null
         );
-        if (
-          track.id !== this.currentTrackID ||
-          this._currentPlayContext?.seq !== ctxSeq
-        ) {
+        if (isStale()) {
           if (lxSource?.blobUrl) URL.revokeObjectURL(lxSource.blobUrl);
           return;
         }
@@ -1935,7 +1985,7 @@ export default class {
           this._audioSourceMeta = lxSource.audioSourceMeta;
           this._replaceBlobRecords(lxSource.blobUrl);
           ctx.recovering = false;
-          this._playAudioSource(lxSource.sourceUrl, shouldAutoplay);
+          this._playAudioSource(lxSource.sourceUrl, ctx.autoplay);
           if (resumeProgress > 1) this._howler?.seek(resumeProgress);
           return;
         }
@@ -1952,7 +2002,7 @@ export default class {
         this._audioSourceMeta = fallback.audioSourceMeta;
         this._replaceBlobRecords(fallback.blobUrl);
         ctx.recovering = false;
-        this._playAudioSource(fallback.sourceUrl, shouldAutoplay);
+        this._playAudioSource(fallback.sourceUrl, ctx.autoplay);
         this._seekHowler(resumeProgress, { explicit: false });
         return;
       }
@@ -1964,8 +2014,8 @@ export default class {
           : '音源链接失效或格式不受支持（已尝试降级与解灰）';
       this._handleUnplayableTrack(
         track,
-        UNPLAYABLE_CONDITION.PLAY_NEXT_TRACK,
-        this._switchSeq,
+        ctx.ifUnplayableThen,
+        switchSeq,
         `无法播放 ${track.name || ''}: ${reason}`.trim()
       );
     } finally {
@@ -1980,7 +2030,7 @@ export default class {
     if (this._outgoingHowler) {
       const out = this._outgoingHowler;
       this._outgoingHowler = null;
-      this._destroyHowler(out);
+      if (out !== this._howler) this._destroyHowler(out);
     }
     if (this._howler) {
       const cur = this._howler;
@@ -2044,6 +2094,8 @@ export default class {
         this._setPlaying(false);
         return;
       }
+      const ctx = this._currentPlayContext;
+      if (ctx?.autoplay === false) return;
       // 试听片段 / 损坏文件常在几秒内触发 end；过短则先尝试重载音源
       const played = howler.seek() || 0;
       const duration = howler.duration() || 0;
@@ -2052,17 +2104,21 @@ export default class {
         isNeteaseTrack(this.currentTrack) &&
         ((duration > 0 && duration < 45 && expected > 90) ||
           (played > 0 && played < 20 && expected > 60));
-      if (tooShort) {
+      if (tooShort && !ctx?.shortEndRetried) {
         console.warn('[Player] 音频过早结束，尝试重载音源', {
           played,
           duration,
           expected,
           id: this.currentTrackID,
         });
-        this._replaceCurrentTrackAudio(this.currentTrack, true, false).then(
-          replaced => {
-            if (!replaced) this._nextTrackCallback();
-          }
+        if (ctx) ctx.shortEndRetried = true;
+        this._replaceCurrentTrackAudio(
+          this.currentTrack,
+          true,
+          false,
+          ctx?.ifUnplayableThen,
+          0,
+          { retryContext: ctx }
         );
         return;
       }
@@ -2133,12 +2189,13 @@ export default class {
     }
 
     howler.on('loaderror', (_, errCode) => {
-      if (this._howler !== howler) return;
+      if (this._howler !== howler || this._loading) return;
       // https://developer.mozilla.org/en-US/docs/Web/API/MediaError/code
       // code 3: MEDIA_ERR_DECODE, code 4: MEDIA_ERR_SRC_NOT_SUPPORTED
       const ctx = this._currentPlayContext;
       const retries = ctx?.networkRetries || 0;
       if (
+        ctx?.autoplay === false ||
         ctx?.unmSource === 'bilibili' ||
         ctx?.bilibiliFallbackTried ||
         errCode === 3 ||
@@ -2154,15 +2211,20 @@ export default class {
           this.currentTrack,
           true,
           false,
-          UNPLAYABLE_CONDITION.PLAY_NEXT_TRACK,
+          ctx?.ifUnplayableThen,
           0,
-          { resumeProgress: t, stage: '网络波动，正在重新连接…' }
+          {
+            resumeProgress: t,
+            stage: '网络波动，正在重新连接…',
+            retryContext: ctx,
+          }
         );
       }
     });
     howler.on('playerror', () => {
-      if (this._howler !== howler) return;
+      if (this._howler !== howler || this._loading) return;
       const ctx = this._currentPlayContext;
+      if (ctx?.autoplay === false) return;
       const retries = ctx?.playRetries || 0;
       if (
         ctx?.unmSource === 'bilibili' ||
@@ -2178,9 +2240,9 @@ export default class {
         this.currentTrack,
         true,
         false,
-        UNPLAYABLE_CONDITION.PLAY_NEXT_TRACK,
+        ctx?.ifUnplayableThen,
         0,
-        { resumeProgress: t, stage: '播放中断，正在重试…' }
+        { resumeProgress: t, stage: '播放中断，正在重试…', retryContext: ctx }
       );
     });
     if (!adopted) this.setOutputDevice();
@@ -3114,7 +3176,8 @@ export default class {
       if (track?.id && powerState.level === 0)
         getLyric(track.id).catch(() => {});
 
-      // 4. 激活并立即起播（此时已处于 canplay/loaded 状态，几乎零延迟发声）
+      // 缓冲期间可能已收到暂停指令，此时只切换曲目和已就绪的音频实例。
+      if (!ctx.autoplay) this._setPlaying(false);
       this._activateHowler(pendingHowler, {
         autoplay: ctx.autoplay !== false,
         crossfadeMs: ctx.crossfadeMs,
@@ -3197,6 +3260,7 @@ export default class {
     this._loadingStage = isLocalTrackId(id)
       ? '正在加载本地音频…'
       : '正在加载歌曲信息…';
+    this._pendingContext = markRaw({ autoplay });
 
     const data = await getTrackDetail(id).catch(() => null);
     const track = data?.songs?.[0];
@@ -3219,6 +3283,12 @@ export default class {
     // 确保音频就绪切换瞬间新封面已命中缓存，杜绝歌已换而旧封面滞留
     if (powerState.level === 0) this._prewarmTrackCover(track, true);
 
+    const ctx = this._createPlayContext(track.id, track);
+    ctx.autoplay = this._pendingContext.autoplay;
+    ctx.ifUnplayableThen = ifUnplayableThen;
+    ctx.crossfadeMs = ctx.autoplay ? crossfadeMs : 0;
+    this._pendingContext = ctx;
+
     // 启动恢复（autoplay === false）：立即恢复元数据与音频实例，无需等待缓冲即可展示上次曲目
     if (!autoplay) {
       this._loadedTrack = track;
@@ -3231,17 +3301,13 @@ export default class {
         if (resolved?.blobUrl) URL.revokeObjectURL(resolved.blobUrl);
         return false;
       }
-      this._loading = false;
-      this._pendingTrackId = null;
-      this._loadingStage = '';
+      this._cancelPendingSwitch(true);
       if (!resolved?.sourceUrl) return false;
-      const ctx = this._createPlayContext(track.id, track);
-      ctx.autoplay = false;
       this._applySourceContext(ctx, resolved);
       this._currentPlayContext = ctx;
       this._audioSourceMeta = resolved.audioSourceMeta;
       this._replaceBlobRecords(resolved.blobUrl || null, 0);
-      this._playAudioSource(resolved.sourceUrl, false, 0);
+      this._playAudioSource(resolved.sourceUrl, ctx.autoplay, 0);
       this._seekHowler(this._progress, { explicit: false });
       return true;
     }
@@ -3269,15 +3335,10 @@ export default class {
       return this._handleUnplayableTrack(track, ifUnplayableThen, switchSeq);
     }
 
-    const ctx = this._createPlayContext(track.id, track);
-    ctx.switchSeq = switchSeq;
-    ctx.autoplay = true;
     // 启动恢复期间用户按下播放键时，沿用同一首歌曲的进度。
     if (!this._howler && this.currentTrackID === id) {
       ctx.resumeProgress = this.progress;
     }
-    ctx.ifUnplayableThen = ifUnplayableThen;
-    ctx.crossfadeMs = crossfadeMs;
     this._bufferPendingHowler(ctx, resolved);
     return true;
   }
@@ -3293,12 +3354,22 @@ export default class {
     crossfadeMs = 0,
     options = {}
   ) {
-    const { resumeProgress = 0, stage = '正在重新加载音源…' } = options;
-    const switchSeq = ++this._switchSeq;
-    this._cancelPendingSwitch(false);
-    this._loading = true;
-    this._pendingTrackId = track.id;
-    this._loadingStage = stage;
+    const {
+      resumeProgress = 0,
+      stage = '正在重新加载音源…',
+      retryContext,
+    } = options;
+    const switchSeq = this._beginPendingTrack(track.id, stage);
+    // 同一首的错误恢复保留已尝试的来源和重试次数，旧实例的 end 不得改变新实例的播放意图。
+    const ctx = retryContext
+      ? markRaw({ ...retryContext })
+      : this._createPlayContext(track.id, track);
+    ctx.switchSeq = switchSeq;
+    ctx.autoplay = autoplay;
+    ctx.ifUnplayableThen = ifUnplayableThen;
+    ctx.crossfadeMs = crossfadeMs;
+    ctx.resumeProgress = resumeProgress;
+    this._pendingContext = ctx;
 
     return this._resolveTrackSource(track, {
       onStage: s => {
@@ -3329,22 +3400,11 @@ export default class {
             switchSeq
           );
         }
-        if (autoplay) {
-          const ctx = this._createPlayContext(track.id, track);
-          ctx.switchSeq = switchSeq;
-          ctx.autoplay = true;
-          ctx.ifUnplayableThen = ifUnplayableThen;
-          ctx.crossfadeMs = crossfadeMs;
-          ctx.resumeProgress = resumeProgress;
+        if (ctx.autoplay) {
           this._bufferPendingHowler(ctx, resolved);
           return true;
         }
-        this._loading = false;
-        this._pendingTrackId = null;
-        this._loadingStage = '';
-        const ctx = this._createPlayContext(track.id, track);
-        ctx.switchSeq = switchSeq;
-        ctx.autoplay = false;
+        this._cancelPendingSwitch(true);
         this._applySourceContext(ctx, resolved);
         this._currentPlayContext = ctx;
         this._audioSourceMeta = resolved.audioSourceMeta;
@@ -3368,6 +3428,7 @@ export default class {
       if (excludeSaveKeys.includes(key)) continue;
       this[key] = value;
     }
+    this._restoreShuffleOrder();
   }
   _initMediaSession() {
     // Android 端由原生 MediaPlaybackService 的 MediaSessionCompat 统一接管，避免与 Chromium 内置 MediaSession 双会话互抢导致 ColorOS 16 秒暂停
@@ -3518,7 +3579,7 @@ export default class {
   }
   _playNextTrack(isPersonal, crossfadeMs = 0, isAutoAdvance = false) {
     if (isPersonal) {
-      this.playNextFMTrack();
+      this.playNextFMTrack(isAutoAdvance);
     } else {
       this.playNextTrack(crossfadeMs, isAutoAdvance);
     }
@@ -3527,11 +3588,14 @@ export default class {
   playNextTrack(crossfadeMs = 0, isAutoAdvance = false) {
     const [trackID, index] = this._getNextTrack();
     if (trackID === undefined) {
+      this._switchSeq++;
+      this._clearGaplessTimer();
       this._cancelPendingSwitch(true);
       this._howler?.stop();
       this._setPlaying(false);
       return false;
     }
+    this._isPersonalFM = false;
     let next = index;
     if (index === INDEX_IN_PLAY_NEXT) {
       this._playNextList.shift();
@@ -3547,20 +3611,25 @@ export default class {
     );
     return true;
   }
-  async playNextFMTrack() {
+  async playNextFMTrack(isAutoAdvance = false) {
     if (this._personalFMLoading) {
       return false;
     }
 
-    this._isPersonalFM = true;
-    if (!this._personalFMNextTrack) {
+    if (!this._personalFMNextTrack?.id) {
+      const seq = this._beginPendingTrack(null, '正在加载私人 FM…');
       this._personalFMLoading = true;
       let result = null;
       let retryCount = 5;
       for (; retryCount >= 0; retryCount--) {
         result = await personalFM().catch(() => null);
+        if (seq !== this._switchSeq) {
+          this._personalFMLoading = false;
+          return false;
+        }
         if (!result) {
           this._personalFMLoading = false;
+          this._cancelPendingSwitch(true);
           store.dispatch('showToast', 'personal fm timeout');
           return false;
         }
@@ -3573,6 +3642,7 @@ export default class {
       this._personalFMLoading = false;
 
       if (retryCount < 0) {
+        this._cancelPendingSwitch(true);
         let content = '获取私人FM数据时重试次数过多，请手动切换下一首';
         store.dispatch('showToast', content);
         console.log(content);
@@ -3586,15 +3656,21 @@ export default class {
       }
       this._personalFMTrack = this._personalFMNextTrack;
     }
-    if (this._isPersonalFM) {
-      this._replaceCurrentTrack(this._personalFMTrack.id);
-    }
+    this._isPersonalFM = true;
+    this._replaceCurrentTrack(
+      this._personalFMTrack.id,
+      true,
+      UNPLAYABLE_CONDITION.PLAY_NEXT_TRACK,
+      0,
+      { isAutoAdvance }
+    );
     this._loadPersonalFMNextTrack();
     return true;
   }
   playPrevTrack(isAutoAdvance = false) {
     const [trackID, index] = this._getPrevTrack();
     if (trackID === undefined) return false;
+    this._isPersonalFM = false;
     this.current = index;
     this._replaceCurrentTrack(
       trackID,
@@ -3615,7 +3691,18 @@ export default class {
     localStorage.setItem('player', JSON.stringify(player));
   }
 
+  _pausePendingPlayback() {
+    if (this._pendingContext) {
+      this._pendingContext.autoplay = false;
+      this._pendingContext.crossfadeMs = 0;
+    } else if (this._loading) {
+      // 专辑、歌单或 FM 请求还未选定目标歌曲，取消后续自动切换。
+      this._switchSeq++;
+      this._cancelPendingSwitch(true);
+    }
+  }
   pause() {
+    this._pausePendingPlayback();
     this._clearGaplessTimer();
     if (this._outgoingHowler && this._outgoingHowler !== this._howler) {
       this._outgoingHowler.pause();
@@ -3626,7 +3713,11 @@ export default class {
       this._setPlaying(false);
       return;
     }
-    if (targetHowler.state() !== 'loaded' || !targetHowler.playing()) {
+    if (
+      this._loading ||
+      targetHowler.state() !== 'loaded' ||
+      !targetHowler.playing()
+    ) {
       targetHowler.pause();
       this._setPlaying(false);
       setTitle(null);
@@ -3644,6 +3735,10 @@ export default class {
     targetHowler.fade(this.volume, 0, PLAY_PAUSE_FADE_DURATION);
   }
   play(fadeInMs = 0) {
+    if (this._loading) {
+      if (this._pendingContext) this._pendingContext.autoplay = true;
+      return;
+    }
     const targetHowler = this._howler;
     if (!targetHowler) return;
     if (this._currentPlayContext) this._currentPlayContext.autoplay = true;
@@ -3689,8 +3784,12 @@ export default class {
     targetHowler.play();
   }
   playOrPause() {
-    if (this._howler?.playing() && this._playing) {
+    if (this._playing && (this._loading || this._howler?.playing())) {
       this.pause();
+      return;
+    }
+    if (this._loading) {
+      this.play();
       return;
     }
     // 若音频实例为空、已卸载，或处于异常卡锁状态（Howler 认为在播但实际未发声），自动重载恢复
@@ -3778,7 +3877,13 @@ export default class {
       type: playlistSourceType,
       id: playlistSourceID,
     };
-    if (this.shuffle) this._shuffleTheList(autoPlayTrackID);
+    if (this.shuffle) {
+      const anchor =
+        autoPlayTrackID === 'first'
+          ? -1
+          : trackIDs.findIndex(id => String(id) === String(autoPlayTrackID));
+      this._shuffleTheList(anchor);
+    }
     if (autoPlayTrackID === 'first') {
       this._replaceCurrentTrack(this.list[0]);
     } else {
@@ -3789,10 +3894,7 @@ export default class {
     }
   }
   playAlbumByID(id, trackID = 'first') {
-    const seq = ++this._switchSeq;
-    if (trackID !== 'first') {
-      this._beginPendingTrack(trackID, '正在加载专辑…');
-    }
+    const seq = this._beginPendingTrack(trackID, '正在加载专辑…');
     getAlbum(id)
       .then(data => {
         if (seq !== this._switchSeq) return;
@@ -3814,10 +3916,7 @@ export default class {
     console.debug(
       `[debug][Player.js] playPlaylistByID 👉 id:${id} trackID:${trackID} noCache:${noCache}`
     );
-    const seq = ++this._switchSeq;
-    if (trackID !== 'first') {
-      this._beginPendingTrack(trackID, '正在加载歌单…');
-    }
+    const seq = this._beginPendingTrack(trackID, '正在加载歌单…');
     getPlaylistDetail(id, noCache)
       .then(data => {
         if (seq !== this._switchSeq) return;
@@ -3836,10 +3935,7 @@ export default class {
       });
   }
   playArtistByID(id, trackID = 'first') {
-    const seq = ++this._switchSeq;
-    if (trackID !== 'first') {
-      this._beginPendingTrack(trackID, '正在加载艺人歌曲…');
-    }
+    const seq = this._beginPendingTrack(trackID, '正在加载艺人歌曲…');
     getArtist(id)
       .then(data => {
         if (seq !== this._switchSeq) return;
@@ -3858,6 +3954,7 @@ export default class {
       });
   }
   playTrackOnListByID(id, listName = 'default', listIndex = -1) {
+    this._isPersonalFM = false;
     if (listName === 'default') {
       this.current =
         String(this.list[listIndex]) === String(id)
@@ -3866,18 +3963,25 @@ export default class {
     }
     this._replaceCurrentTrack(id);
   }
-  playIntelligenceListById(id, trackID = 'first', noCache = false) {
-    getPlaylistDetail(id, noCache).then(data => {
-      const trackIds = data?.playlist?.trackIds;
-      if (!Array.isArray(trackIds) || trackIds.length === 0) return;
-      const randomId = Math.floor(Math.random() * trackIds.length);
-      const songId = trackIds[randomId]?.id;
+  async playIntelligenceListById(id, trackID = 'first', noCache = false) {
+    const seq = this._beginPendingTrack(trackID, '正在加载歌单…');
+    try {
+      const data = await getPlaylistDetail(id, noCache);
+      if (seq !== this._switchSeq) return;
+      const trackIds = data?.playlist?.trackIds || [];
+      const songId = trackIds[Math.floor(Math.random() * trackIds.length)]?.id;
       if (!songId) return;
-      intelligencePlaylist({ id: songId, pid: id }).then(result => {
-        let trackIDs = result.data.map(t => t.id);
+      const result = await intelligencePlaylist({ id: songId, pid: id });
+      if (seq !== this._switchSeq) return;
+      const trackIDs = result.data.map(t => t.id);
+      if (trackIDs.length)
         this.replacePlaylist(trackIDs, id, 'playlist', trackID);
-      });
-    });
+    } catch {
+      if (seq === this._switchSeq)
+        store.dispatch('showToast', '获取歌单信息失败');
+    } finally {
+      if (seq === this._switchSeq) this._cancelPendingSwitch(true);
+    }
   }
   addTrackToPlayNext(trackID, playNow = false) {
     if (playNow) {
@@ -3889,18 +3993,22 @@ export default class {
     }
   }
   playPersonalFM() {
+    if (!this._personalFMTrack?.id) return;
     this._isPersonalFM = true;
-    if (this.currentTrackID !== this._personalFMTrack.id) {
+    if (this._loading || this.currentTrackID !== this._personalFMTrack.id) {
       this._replaceCurrentTrack(this._personalFMTrack.id, true);
     } else {
       this.playOrPause();
     }
   }
-  async moveToFMTrash() {
-    this._isPersonalFM = true;
-    let id = this._personalFMTrack.id;
+  async moveToFMTrash(cardTrackId) {
+    // 首页 FM 卡片可以独立操作。播放栏只能对实际正在展示的 FM 曲目反馈。
+    const id = cardTrackId ?? (this.isPersonalFM ? this.currentTrackID : null);
+    if (!id || String(id) !== String(this._personalFMTrack?.id)) return;
     if (await this.playNextFMTrack()) {
-      fmTrash(id);
+      await fmTrash(id).catch(() =>
+        store.dispatch('showToast', '私人 FM 反馈失败')
+      );
     }
   }
 
@@ -3955,17 +4063,18 @@ export default class {
       this._trackQualityOverride = null;
     }
     const progress = this.progress;
-    const autoplay = this.playing;
-    const switchSeq = ++this._switchSeq;
-    this._cancelPendingSwitch(false);
-    this._currentPlayContext = null;
+    const switchSeq = this._beginPendingTrack(
+      this.currentTrack.id,
+      '正在切换音质…'
+    );
+    this._pendingContext = markRaw({ autoplay: this.playing });
     deleteTrackSource(this.currentTrack.id)
       .catch(() => {})
       .then(() => {
         if (switchSeq !== this._switchSeq) return;
         return this._replaceCurrentTrackAudio(
           this.currentTrack,
-          autoplay,
+          this._pendingContext.autoplay,
           false,
           UNPLAYABLE_CONDITION.PLAY_NEXT_TRACK,
           0,
@@ -3999,7 +4108,7 @@ export default class {
     this._invalidatePreloadIfNeeded();
   }
   moveTrackInList(fromIndex, toIndex) {
-    const arr = this.list.slice();
+    const arr = (this.shuffle ? this._shuffleOrder : this._list).slice();
     if (
       fromIndex === toIndex ||
       fromIndex < 0 ||
@@ -4013,7 +4122,7 @@ export default class {
     const [item] = arr.splice(fromIndex, 1);
     arr.splice(toIndex, 0, item);
     if (this.shuffle) {
-      this._shuffledList = arr;
+      this._setShuffleOrder(arr);
     } else {
       this._list = arr;
     }
@@ -4023,22 +4132,26 @@ export default class {
     this._invalidatePreloadIfNeeded();
   }
   removeTrackFromList(index) {
-    const arr = this.list.slice();
-    if (index < 0 || index >= arr.length) return;
+    if (index < 0 || index >= this.list.length) return;
     const curIdx = this.current;
-    arr.splice(index, 1);
+    const originalIndex = this.shuffle ? this._shuffleOrder[index] : index;
+    const original = this._list.slice();
+    original.splice(originalIndex, 1);
+    this._list = original;
     if (this.shuffle) {
-      this._shuffledList = arr;
-    } else {
-      this._list = arr;
+      const order = this._shuffleOrder
+        .filter(i => i !== originalIndex)
+        .map(i => (i > originalIndex ? i - 1 : i));
+      this._setShuffleOrder(order);
     }
+    const arr = this.list;
     if (index < curIdx) {
       this.current = Math.max(0, curIdx - 1);
       this._invalidatePreloadIfNeeded();
     } else if (index === curIdx && arr.length > 0) {
       const nextIdx = Math.min(curIdx, arr.length - 1);
       this.current = nextIdx;
-      this._replaceCurrentTrack(arr[nextIdx]);
+      if (!this.isPersonalFM) this._replaceCurrentTrack(arr[nextIdx]);
     } else if (arr.length === 0) {
       this.current = 0;
       this.clearPreloadedTrack();
@@ -4049,7 +4162,7 @@ export default class {
   clearPlaylist() {
     this._playNextList = [];
     this._list = [];
-    this._shuffledList = [];
+    this._setShuffleOrder([]);
     this.current = 0;
     this.clearPreloadedTrack();
   }

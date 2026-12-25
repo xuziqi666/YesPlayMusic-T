@@ -324,7 +324,7 @@ export function initMobileBridge(store, router) {
         if (!player.playing) player.play();
         break;
       case 'pause':
-        if (player.playing) player.pause();
+        if (player.playing || player.loading) player.pause();
         break;
       case 'toggle':
         player.playOrPause();

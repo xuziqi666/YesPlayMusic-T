@@ -142,6 +142,17 @@ function getNeteaseDetails(idsInArray) {
       method: 'get',
       params: { ids: idsStr },
     }).then(data => {
+      // 接口可能通过 HTTP 200 返回业务错误。保留空数组给现有调用方，并让分页可以区分失败和空页。
+      if (
+        !Array.isArray(data?.songs) ||
+        (data.code != null && data.code !== 200)
+      ) {
+        return {
+          ...data,
+          songs: [],
+          error: data?.msg || data?.message || '歌曲详情加载失败',
+        };
+      }
       const privilegeById = new Map(
         (data.privileges || []).filter(Boolean).map(item => [item.id, item])
       );

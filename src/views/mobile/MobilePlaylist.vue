@@ -430,7 +430,11 @@ import {
   getPlaylistDetail,
   subscribePlaylist,
 } from '@/api/playlist';
-import { getTrackDetail } from '@/api/track';
+import {
+  fetchPlaylistPage,
+  initialTrackOffset,
+  removePlaylistTracks,
+} from '@/utils/playList';
 import { freezeTracks, getTrackSubTitle, trackCollator } from '@/utils/common';
 import { getVirtualRows, virtualRowPadding } from '@/utils/virtualRows';
 import { isAccountLoggedIn } from '@/utils/auth';
@@ -468,6 +472,7 @@ export default {
       selectionMode: false,
       selectedTrackIds: [],
       removingSelected: false,
+      loadedIdCount: 0,
     };
   },
   computed: {
@@ -515,7 +520,7 @@ export default {
     },
     hasMoreTracks() {
       const allIds = this.playlist?.trackIds || [];
-      return allIds.length > this.tracks.length;
+      return allIds.length > this.loadedIdCount;
     },
     canSubscribe() {
       if (this.isLikedRoute) return false;
@@ -659,6 +664,7 @@ export default {
     this.detachTrackScroller();
   },
   beforeUnmount() {
+    this.loadSeq++;
     this.detachTrackScroller();
     clearTimeout(this.filterTimer);
     this.exitSelectionMode();
@@ -741,6 +747,10 @@ export default {
     loadPlaylist(id) {
       const seq = ++this.loadSeq;
       this.loading = true;
+      this.loadingMore = false;
+      this.loadedIdCount = 0;
+      this.tracks = [];
+      this.playlist = {};
       this.exitSelectionMode();
       this.showFilterBar = false;
       this.filterQuery = '';
@@ -761,6 +771,10 @@ export default {
           if (seq !== this.loadSeq) return;
           this.playlist = data?.playlist || {};
           this.tracks = freezeTracks(data?.playlist?.tracks);
+          this.loadedIdCount = initialTrackOffset(
+            this.playlist.trackIds || [],
+            this.tracks
+          );
           setMobileHeader({
             immersive: true,
             lightOnHero: false,
@@ -772,30 +786,23 @@ export default {
           if (seq === this.loadSeq) this.loading = false;
         });
     },
-    loadMoreTracks() {
-      if (this.loadingMore || !this.hasMoreTracks) return;
-      const allIds = (this.playlist?.trackIds || []).map(x => x.id);
-      const nextSlice = allIds.slice(
-        this.tracks.length,
-        this.tracks.length + 100
-      );
-      if (!nextSlice.length) return;
+    async loadMoreTracks() {
+      if (this.loading || this.loadingMore || !this.hasMoreTracks) return;
+      const seq = this.loadSeq;
       this.loadingMore = true;
-      getTrackDetail(nextSlice.join(','))
-        .then(res => {
-          const extra = res?.songs || [];
-          if (extra.length) {
-            this.tracks = Object.freeze(
-              this.tracks.concat(freezeTracks(extra))
-            );
-          }
-        })
-        .catch(() => {
-          this.showToast('加载更多歌曲失败');
-        })
-        .finally(() => {
-          this.loadingMore = false;
-        });
+      try {
+        const page = await fetchPlaylistPage(
+          this.playlist.trackIds,
+          this.loadedIdCount
+        );
+        if (seq !== this.loadSeq) return;
+        this.tracks = Object.freeze(this.tracks.concat(page.tracks));
+        this.loadedIdCount += page.requestedCount;
+      } catch {
+        if (seq === this.loadSeq) this.showToast('加载更多歌曲失败');
+      } finally {
+        if (seq === this.loadSeq) this.loadingMore = false;
+      }
     },
     trackCoverOf(track) {
       const raw = track?.al?.picUrl || '';
@@ -1017,7 +1024,7 @@ export default {
         return;
       }
       const ids = targets.map(t => String(t.id));
-      const idSet = new Set(ids);
+      const seq = this.loadSeq;
       this.removingSelected = true;
       try {
         const res = await addOrRemoveTrackFromPlaylist({
@@ -1032,18 +1039,15 @@ export default {
           );
           return;
         }
-        this.tracks = this.tracks.filter(t => !idSet.has(String(t.id)));
-        if (Array.isArray(this.playlist.trackIds)) {
-          this.playlist.trackIds = this.playlist.trackIds.filter(
-            x => !idSet.has(String(x.id))
-          );
-        }
-        if (typeof this.playlist.trackCount === 'number') {
-          this.playlist.trackCount = Math.max(
-            0,
-            this.playlist.trackCount - ids.length
-          );
-        }
+        if (seq !== this.loadSeq) return;
+        const updated = removePlaylistTracks(
+          this.playlist,
+          this.tracks,
+          ids,
+          this.loadedIdCount
+        );
+        this.tracks = updated.tracks;
+        this.loadedIdCount = updated.loadedIdCount;
         this.$store.dispatch('fetchLikedPlaylist');
         if (this.playlist.id === this.data?.likedSongPlaylistID) {
           this.$store.dispatch('fetchLikedSongs');

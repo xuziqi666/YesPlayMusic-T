@@ -212,7 +212,7 @@ export function updatePlaylistTrackOrder({ pid, ids }) {
       timestamp: new Date().getTime(),
     },
   }).then(res => {
-    if (!res?.code || res.code === 200) markPlaylistMutated(pid);
+    if ((res?.body?.code ?? res?.code) === 200) markPlaylistMutated(pid);
     return res;
   });
 }

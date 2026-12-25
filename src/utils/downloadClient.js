@@ -465,10 +465,20 @@ export async function refreshDownloadState() {
   return res;
 }
 
-export async function updateDownloadConfig(config) {
-  const res = await invokeCmd('download_update_config', { config });
-  if (res) applyDownloadSnapshot(res);
-  return res;
+let configWrites = Promise.resolve();
+
+export function updateDownloadConfig(patch) {
+  // Rust 接收完整配置，每次轮到写入时再合并上一笔已确认的值。
+  const write = configWrites.then(async () => {
+    if (lastStateRev < 0) await refreshDownloadState();
+    const config = { ...store.state.downloadState.config, ...patch };
+    const res = await invokeCmd('download_update_config', { config });
+    if (!res?.config) throw new Error('未收到下载设置保存结果');
+    applyDownloadSnapshot(res);
+    return res;
+  });
+  configWrites = write.catch(() => {});
+  return write;
 }
 
 export async function pickDownloadDir() {

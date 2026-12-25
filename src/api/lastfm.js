@@ -28,7 +28,10 @@ async function lastfmRequest(method, params) {
     { method },
     15000
   );
-  const data = await resp.json().catch(() => ({}));
+  const data = await resp.json().catch(err => {
+    if (err instanceof SyntaxError) return {};
+    throw err;
+  });
   if (!resp.ok) {
     const err = new Error(`Last.fm HTTP ${resp.status}`);
     err.response = { status: resp.status, data };

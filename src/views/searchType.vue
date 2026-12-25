@@ -32,9 +32,13 @@
     </div>
 
     <div class="load-more">
-      <ButtonTwoTone v-show="hasMore" color="grey" @click="fetchData">{{
-        $t('explore.loadMore')
-      }}</ButtonTwoTone>
+      <ButtonTwoTone
+        v-show="hasMore"
+        color="grey"
+        :disabled="loading"
+        @click="fetchData"
+        >{{ $t('explore.loadMore') }}</ButtonTwoTone
+      >
     </div>
   </div>
 </template>
@@ -66,6 +70,7 @@ export default {
       show: false,
       result: [],
       hasMore: true,
+      loading: false,
       searchSeq: 0,
     };
   },
@@ -97,57 +102,57 @@ export default {
         this.show = false;
         this.result = [];
         this.hasMore = true;
+        this.loading = false;
         if (this.keywords && this.type) this.fetchData();
       },
     },
   },
   methods: {
-    fetchData() {
+    async fetchData() {
+      if (this.loading || !this.hasMore) return;
       const searchSeq = this.searchSeq;
+      const offset = this.result.length;
       const typeTable = {
-        musicVideos: 1004,
-        tracks: 1,
-        albums: 10,
-        artists: 100,
-        playlists: 1000,
+        musicVideos: [1004, 'mvs', 'mvCount'],
+        tracks: [1, 'songs', 'songCount'],
+        albums: [10, 'albums', 'albumCount'],
+        artists: [100, 'artists', 'artistCount'],
+        playlists: [1000, 'playlists', 'playlistCount'],
       };
-      return search({
-        keywords: this.keywords,
-        type: typeTable[this.type],
-        offset: this.result.length,
-      }).then(result => {
+      if (!Array.isArray(typeTable[this.type])) return;
+      const [type, itemsKey, countKey] = typeTable[this.type];
+      this.loading = true;
+      try {
+        const data = await search({
+          keywords: this.keywords,
+          type,
+          offset,
+        });
         if (searchSeq !== this.searchSeq) return;
-        result = result.result;
-        this.hasMore = result.hasMore ?? true;
-        switch (this.type) {
-          case 'musicVideos':
-            this.result.push(...result.mvs);
-            if (result.mvCount <= this.result.length) {
-              this.hasMore = false;
-            }
-            break;
-          case 'artists':
-            this.result.push(...result.artists);
-            break;
-          case 'albums':
-            this.result.push(...result.albums);
-            if (result.albumCount <= this.result.length) {
-              this.hasMore = false;
-            }
-            break;
-          case 'tracks': {
-            const startIndex = this.result.length;
-            this.result.push(...result.songs);
-            this.getTracksDetail(result.songs, startIndex, searchSeq);
-            break;
-          }
-          case 'playlists':
-            this.result.push(...result.playlists);
-            break;
+        if (!data?.result || (data.code != null && data.code !== 200)) {
+          throw new Error(data?.msg || data?.message || '搜索失败');
         }
-        NProgress.done();
-        this.show = true;
-      });
+        const { result } = data;
+        const items = result[itemsKey] || [];
+        this.result.push(...items);
+        this.hasMore =
+          items.length > 0 &&
+          (result.hasMore ?? true) &&
+          (result[countKey] == null || this.result.length < result[countKey]);
+        if (this.type === 'tracks') {
+          this.getTracksDetail(items, offset, searchSeq);
+        }
+      } catch (err) {
+        if (searchSeq === this.searchSeq) {
+          this.$store.dispatch('showToast', err?.message || '搜索失败');
+        }
+      } finally {
+        if (searchSeq === this.searchSeq) {
+          this.loading = false;
+          this.show = true;
+          NProgress.done();
+        }
+      }
     },
     getTracksDetail(tracks, startIndex, searchSeq) {
       if (!tracks.length) return;

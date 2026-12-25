@@ -1947,6 +1947,7 @@ export default {
       lxTestQuality: 'lossless',
       lxTesting: false,
       lxTestResult: '',
+      pendingDownloadChanges: [],
     };
   },
   computed: {
@@ -2011,19 +2012,10 @@ export default {
       }));
     },
     dlConfig() {
-      return (
-        this.downloadState?.config || {
-          dir: '',
-          quality: 'lossless',
-          concurrency: 3,
-          folderMode: 'list',
-          fileNameFormat: 'artist-title',
-          embedCover: true,
-          embedLyric: true,
-          saveLrcFile: false,
-          mergeTransLyric: true,
-          autoScanLocal: false,
-        }
+      return Object.assign(
+        {},
+        this.downloadState.config,
+        ...this.pendingDownloadChanges
       );
     },
     downloadSummary() {
@@ -2895,18 +2887,21 @@ export default {
       this.$store.commit('setShowDownloadDrawer', true);
     },
     async patchDownloadConfig(patch) {
-      const next = { ...this.dlConfig, ...patch };
+      this.pendingDownloadChanges.push(patch);
       try {
-        await updateDownloadConfig(next);
+        await updateDownloadConfig(patch);
+        return true;
       } catch (err) {
         this.showToast(`保存下载设置失败：${err}`);
+        return false;
+      } finally {
+        this.pendingDownloadChanges.shift();
       }
     },
     async chooseDownloadDir() {
       try {
         const picked = await pickDownloadDir();
-        if (picked) {
-          await this.patchDownloadConfig({ dir: picked });
+        if (picked && (await this.patchDownloadConfig({ dir: picked }))) {
           this.showToast(`下载目录已设为 ${picked}`);
         }
       } catch (err) {

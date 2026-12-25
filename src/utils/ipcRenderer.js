@@ -54,7 +54,7 @@ export function ipcRenderer(vueInstance) {
     if (action === 'play') {
       if (!player.playing) player.play();
     } else if (action === 'pause') {
-      if (player.playing) player.pause();
+      if (player.playing || player.loading) player.pause();
     } else if (action === 'toggle') {
       player.playOrPause();
     } else if (action === 'next') {
